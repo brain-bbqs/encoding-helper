@@ -1,10 +1,16 @@
 # Changelog
 
-## 1.5.21
+## 1.5.22
 
 #### 🐛 Bug Fix
 
 - The Full Analysis document now uses the page's rows and section titles, and the bitrate card keeps a constant rate visible with Educational off ([#95](https://github.com/brain-bbqs/encoding-helper/pull/95))
+
+## 1.5.21
+
+#### 🐛 Bug Fix
+
+- Links dropped on the URL box now fill it, stray file drops no longer open in the browser, and the A/B controls say segment instead of stretch ([#96](https://github.com/brain-bbqs/encoding-helper/pull/96))
 
 ## 1.5.20
 
