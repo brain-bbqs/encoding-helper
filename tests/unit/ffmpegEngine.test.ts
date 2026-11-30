@@ -17,6 +17,8 @@ type ProgressEvent = { progress: number };
 const core = vi.hoisted(() => ({
   writes: [] as string[],
   execs: [] as string[][],
+  /** How many outputs were read back out of the core. */
+  reads: 0,
   files: new Set<string>(),
   /** The callbacks the engine hung on the most recent core, for a test to fire as the core would. */
   onLog: null as ((ev: LogEvent) => void) | null,
@@ -90,6 +92,7 @@ vi.mock("@ffmpeg/ffmpeg", () => {
       return Promise.resolve(core.exitCode);
     }
     readFile(): Promise<Uint8Array> {
+      core.reads++;
       // A view into a larger buffer, as the real client may hand back: only a copy owns exactly its bytes.
       return Promise.resolve(new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4));
     }
@@ -191,6 +194,7 @@ describe("the core's virtual filesystem", () => {
 function resetCore(): void {
   core.writes = [];
   core.execs = [];
+  core.reads = 0;
   core.files.clear();
   core.onLog = null;
   core.onProgress = null;
@@ -393,6 +397,7 @@ describe("a pooled core", () => {
     await worker.ensureInput("in.mp4", INPUT);
     core.exitCode = 1;
     await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow(/^ffmpeg exited with code 1$/);
+    expect(core.reads).toBe(0);
     expect(core.files.has("out.mp4")).toBe(false);
     // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
     expect(core.terminated).toBe(0);
@@ -400,6 +405,7 @@ describe("a pooled core", () => {
     core.exitCode = 0;
     const { data } = await worker.run(ARGS, "out.mp4");
     expect(Array.from(data)).toEqual([1, 2, 3]);
+    expect(core.reads).toBe(1);
     expect(core.built).toBe(1);
   });
 
