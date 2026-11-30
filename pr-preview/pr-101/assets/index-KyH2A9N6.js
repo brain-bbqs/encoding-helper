@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{n as t,r as n,t as r}f
 
 #### 🐛 Bug Fix
 
-- Clicked Compare squares keep their sweep's settings, sizes and memory limit, select all sits under the run count, and resolution ticks no longer overflow ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Clicked Compare squares keep their sweep's settings, sizes and memory limit, select all sits under the run count, and resolution ticks no longer overflow ([#101](https://github.com/brain-bbqs/encoding-helper/pull/101))
 
 ## 1.5.24
 
