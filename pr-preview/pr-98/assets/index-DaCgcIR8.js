@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{n as t,r as n,t as r}f
 
 #### 🐛 Bug Fix
 
-- The GOP histogram no longer goes blank for files with hundreds of GOPs: past 60, each bar covers a run of them and shows the longest ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- The GOP histogram no longer goes blank for files with hundreds of GOPs: past 60, each bar covers a run of them and shows the longest ([#98](https://github.com/brain-bbqs/encoding-helper/pull/98))
 
 ## 1.5.23
 
