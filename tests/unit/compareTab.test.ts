@@ -2006,7 +2006,7 @@ describe("running the sweep", () => {
     expect(cell.status).toBe("done");
     expect(cell.bytes).toBe(200);
     expect(logText(panel)).toContain("Encoded fine, but could not be shown: this browser will not decode it");
-    expect(runNote(panel).textContent).toBe("");
+    expect(runNote(panel).textContent).toBe("Encoded fine, but could not be shown: this browser will not decode it");
     expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
     // The window holds nothing of this grid, so no square is marked showing and no command is offered.
     expect(sampledEncode.matrix.selectedKey).toBeNull();
@@ -2180,8 +2180,9 @@ describe("an encode ffmpeg exits non-zero from", () => {
   });
 
   // A repeat sweep reads every square back from the cache, so the winner is encoded again for the
-  // A/B window. That encode failing still leaves a grid of good measurements, and the console says
-  // it was the encode that failed, not the window showing one that went through.
+  // A/B window. That encode failing still leaves a grid of good measurements under a full bar, and
+  // the note and console say it was the encode that failed, not the window showing one that went
+  // through.
   it("keeps a repeat sweep's grid when its winner cannot be encoded again, and says that step failed", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     loadClip();
@@ -2205,11 +2206,39 @@ describe("an encode ffmpeg exits non-zero from", () => {
     );
     expect(logText(panel)).not.toContain("Encoded fine");
     expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["done", "done"]);
-    expect(runNote(panel).textContent).toBe("");
+    expect(runNote(panel).textContent).toBe(
+      "Measured fine, but could not be encoded again for the A/B window: ffmpeg exited with code 1",
+    );
     expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
     expect(sampledEncode.matrix.selectedKey).toBeNull();
     expect(abLoads).toHaveLength(1);
     expect(error).toHaveBeenCalledOnce();
+  });
+
+  // Beside what the grid failed or skipped, when there is any.
+  it("says that step failed after what the sweep failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const first = renderTab();
+    await pressRun(first);
+    await settleRun(first);
+    await matrixCache.flush();
+
+    // The two squares measured above are read back, and the new one fails as the winner does.
+    reloadClip();
+    sweepOf(["ultrafast", "superfast", "veryfast"]);
+    exitOne((args) => args.includes("-crf"));
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["done", "done", "failed"]);
+    expect(runNote(panel).textContent).toBe(
+      "2 of 3 encoded, 1 failed; Measured fine, but could not be encoded again for the A/B window: ffmpeg exited with code 1",
+    );
+    expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
   });
 
   it("fails the Reencode tab's sample run, and shows nothing in the A/B window", async () => {

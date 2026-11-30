@@ -689,6 +689,8 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
       ui.progress.style.display = "none";
       return;
     }
+    // What kept the winner out of the A/B window, if anything did.
+    let winnerFailed: string | null = null;
     // A retry that did not beat what is already showing leaves the A/B window alone.
     if (best.combo.key !== matrix.selectedKey) {
       ui.note.textContent = "Loading the best reduction into the A/B window…";
@@ -708,11 +710,15 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
         const step = best.blobs
           ? "Encoded fine, but could not be shown: "
           : "Measured fine, but could not be encoded again for the A/B window: ";
-        logLine(ui.log, step + errorMessage(err), "warn");
+        winnerFailed = step + errorMessage(err);
+        logLine(ui.log, winnerFailed, "warn");
       }
     }
+    // The sweep itself finished, so its bar does. A winner that never reached the window is said
+    // under it too, beside what the grid failed or skipped: in the console alone, folded away, an
+    // empty window under a full bar read as a sweep that went through.
     finishFill(fill);
-    ui.note.textContent = sweepNote(matrixProgress(matrix.cells));
+    ui.note.textContent = [sweepNote(matrixProgress(matrix.cells)), winnerFailed].filter(Boolean).join("; ");
   } catch (err) {
     reportRunFailure(run, err, ui);
   } finally {
