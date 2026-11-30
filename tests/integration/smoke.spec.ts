@@ -403,6 +403,39 @@ test.describe("Encoding Helper shell", () => {
     expect(link.x + link.width).toBeCloseTo(count.x + count.width, 0);
   });
 
+  // Two columns of the resolutions' labels are wider than their field on a phone or beside the
+  // other axes, where they ran over the Scalers beside them and, on a phone, off the side of the
+  // page. jsdom lays nothing out, so only a browser can say the lists fit.
+  test("keeps the sweep settings inside the page and each tick list inside its field", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await loadDemo(page, "&tab=compare");
+    await page.locator(".matrix-settings > summary").click();
+    const fit = (): Promise<{ page: number; viewport: number; overflowing: string[] }> =>
+      page.evaluate(() => ({
+        page: document.documentElement.scrollWidth,
+        viewport: document.documentElement.clientWidth,
+        overflowing: Array.from(document.querySelectorAll(".matrix-settings .axis-list"))
+          .filter((list) => list.scrollWidth > list.clientWidth)
+          .map((list) => list.closest(".field")!.querySelector(".field-label")!.textContent!),
+      }));
+
+    for (const width of [375, 800]) {
+      await page.setViewportSize({ width, height: 800 });
+      const at = await fit();
+      expect(at.page).toBe(at.viewport);
+      expect(at.overflowing).toEqual([]);
+    }
+
+    // Where the field has the room, the four resolutions still sit two to a row.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const tops = await page
+      .locator(".axis-list-grid .axis-option")
+      .evaluateAll((options) => options.map((option) => option.getBoundingClientRect().top));
+    expect(tops[1]).toBe(tops[0]);
+    expect(tops[3]).toBe(tops[2]);
+    expect(tops[2]).toBeGreaterThan(tops[0]);
+  });
+
   // ffmpeg's output is logged at the "info" level, which is also the class the ⓘ wrapper's
   // inline-flex rule names. Specificity decides which rule a line takes, and jsdom goes by source
   // order alone, so only a real browser can check it. ffmpeg itself is not run: the lines are

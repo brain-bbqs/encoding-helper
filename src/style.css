@@ -1871,6 +1871,21 @@ table.data.matrix-table th.matrix-group-head {
   display: grid;
   grid-template-columns: repeat(2, max-content);
 }
+/* Two columns of those labels come to about 320px, 335px with an HD source's dimensions in them,
+   which the field only has where its row is wide. Narrower, on a phone or beside the other axes,
+   they ran out of the field, over the axis next to it or off the side of the page, so there the
+   four go down one column, and a label wider than the field wraps. */
+.field:has(> .axis-list-grid) {
+  container-type: inline-size;
+}
+@container (width < 340px) {
+  .axis-list.axis-list-grid {
+    grid-template-columns: minmax(0, max-content);
+  }
+  .axis-list-grid > .axis-option {
+    white-space: normal;
+  }
+}
 .axis-option {
   display: inline-flex;
   align-items: center;
