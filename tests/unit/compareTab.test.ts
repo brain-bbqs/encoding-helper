@@ -1167,8 +1167,9 @@ describe("running the sweep", () => {
     expect(runButton(panel).textContent).toBe("Run Matrix");
   });
 
-  // Builds before 1.5.24 measured what ffmpeg left of an encode it refused, often nothing, and
-  // remembered it. A square remembered at 0 B was never encoded, so it is encoded now, not read back.
+  // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
+  // refused, often nothing, and remembered it. A square remembered at 0 B was never encoded, so it
+  // is encoded now, not read back.
   it("encodes a square again that an earlier run remembered at 0 B", async () => {
     loadClip();
     sweepOf(["ultrafast", "superfast"]);

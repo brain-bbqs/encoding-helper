@@ -355,8 +355,9 @@ describe("a store that cannot be trusted", () => {
     expect(held.has("sizeless")).toBe(false);
   });
 
-  // Builds before 1.5.24 measured what ffmpeg left of an encode it refused, often nothing at all, so
-  // a record of 0 B is a square that was never encoded rather than one that came to nothing.
+  // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
+  // refused, often nothing at all, so a record of 0 B is a square that was never encoded rather
+  // than one that came to nothing.
   it("leaves behind a square remembered at 0 B", async () => {
     const cache = open();
     cache.writeMeasurement("good", measurement(10));
