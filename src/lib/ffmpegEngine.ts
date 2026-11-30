@@ -110,6 +110,8 @@ export interface FfmpegWorker {
    * loading or already writing. */
   ensureInput(name: string, data: Uint8Array): Promise<void>;
   has(name: string): boolean;
+  /** Runs `args` and reads the output back, leaving none of it in this core's filesystem. Fails,
+   * reading none of it back, when ffmpeg exits non-zero. */
   run(args: string[], outputName: string): Promise<FfmpegRunResult>;
   /** Runs `args` and leaves the output in this core's filesystem for a later run to read. Fails,
    * keeping none of the output, when ffmpeg exits non-zero. */
@@ -220,6 +222,20 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
     }
   };
 
+  /**
+   * Runs `args`, failing unless ffmpeg exits 0. ffmpeg refusing a command, or giving up on one
+   * part-way, exits non-zero rather than rejecting, and can leave part of an output behind: kept,
+   * it would be saved or measured as the encode, or skipped by later runs as already written. So
+   * that part is deleted and the run fails; the core itself is sound, so it stays.
+   */
+  const execToEnd = async (ffmpeg: FFmpeg, args: string[], outputName: string): Promise<void> => {
+    const code = await guarded(() => ffmpeg.exec(args));
+    if (code !== 0) {
+      await deleteFile(outputName);
+      throw new Error(`ffmpeg exited with code ${code}`);
+    }
+  };
+
   // ffmpeg.wasm's FileData type is generically `Uint8Array<ArrayBufferLike> | string`; copying into a
   // fresh Uint8Array guarantees a plain ArrayBuffer-backed view, which is what Blob/BlobPart expect.
   const readCopy = async (ffmpeg: FFmpeg, name: string): Promise<Uint8Array<ArrayBuffer>> =>
@@ -254,24 +270,14 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
     },
     async run(args, outputName) {
       const ffmpeg = await ensureLoaded();
-      const data = await guarded(async () => {
-        await ffmpeg.exec(args);
-        return readCopy(ffmpeg, outputName);
-      });
+      await execToEnd(ffmpeg, args, outputName);
+      const data = await guarded(() => readCopy(ffmpeg, outputName));
       // Only on the way out of a healthy run: a dead instance has no filesystem left to tidy.
       await deleteFile(outputName);
       return { data };
     },
     async runToFile(args, outputName) {
-      const ffmpeg = await ensureLoaded();
-      const code = await guarded(() => ffmpeg.exec(args));
-      // ffmpeg refusing a command exits non-zero rather than rejecting, and can leave part of an
-      // output behind. Kept, it would be read as the finished file and later runs would skip writing
-      // it again; the core itself is sound, so it stays.
-      if (code !== 0) {
-        await deleteFile(outputName);
-        throw new Error(`ffmpeg exited with code ${code}`);
-      }
+      await execToEnd(await ensureLoaded(), args, outputName);
       files.add(outputName);
     },
     async readFile(name) {

@@ -2032,6 +2032,126 @@ describe("running the sweep", () => {
   });
 });
 
+// ffmpeg reports an encode it gave up on by its exit code rather than by rejecting. Each kind of
+// encode reports that as the failure it is, instead of saving, measuring or showing whatever ffmpeg
+// left behind; and a Stop is still a stop, whatever the encode it cut short exited with.
+describe("an encode ffmpeg exits non-zero from", () => {
+  /** Has every encode that `which` picks out exit with code 1, and the rest go through. */
+  function exitOne(which: (args: string[]) => boolean): void {
+    core.exec = (args) => Promise.resolve(which(args) ? 1 : 0);
+  }
+
+  it("marks the square failed, offers its retry, and sweeps on", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    exitOne((args) => args.includes("ultrafast"));
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => c.status)).toEqual(["failed", "done"]);
+    expect(cells[0].bytes).toBeNull();
+    expect(cells[0].error).toBe("ffmpeg exited with code 1");
+    expect(logText(panel)).toContain("high (CRF 18), ultrafast: ffmpeg exited with code 1");
+    expect(squareSub(panel, cells[0])).toBe("retry");
+    expect(runNote(panel).textContent).toBe("1 of 2 encoded, 1 failed");
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
+  });
+
+  it("says so when a released square is encoded again, and leaves the window as it was", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = makeMatrixCells(buildMatrixCombos(["high"], ["ultrafast", "superfast"], [1], ["lanczos"]));
+    for (const cell of cells) Object.assign(cell, { status: "done", bytes: 1024, blobs: null });
+    sampledEncode.matrix.cells = cells;
+    sampledEncode.matrix.selectedKey = cells[0].combo.key;
+    exitOne((args) => args.includes("-crf"));
+    const panel = renderTab();
+
+    square(panel, cells[1]).click();
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+
+    expect(abLoads).toHaveLength(0);
+    expect(runNote(panel).textContent).toBe("Failed: ffmpeg exited with code 1");
+    expect(logText(panel)).toContain("ffmpeg exited with code 1");
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    expect(cells[1].blobs).toBeNull();
+  });
+
+  it("fails the Reencode tab's sample run, and shows nothing in the A/B window", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    exitOne((args) => args.includes("-crf"));
+    renderTab();
+    const reencode = renderReencodeTab();
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(abLoads).toHaveLength(0);
+    expect(reencode.note.textContent).toBe("Failed: ffmpeg exited with code 1");
+  });
+
+  it("fails the whole-file encode, and saves nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    exitOne(isWholeFile);
+    renderTab();
+    const reencode = renderReencodeTab();
+
+    reencode.wholeFileButton.click();
+    await vi.waitFor(() => expect(reencode.wholeFileButton.disabled).toBe(false), WAIT);
+
+    expect(core.execs.filter(isWholeFile)).toHaveLength(1);
+    expect(reencode.wholeFileNote.textContent).toBe("Failed: ffmpeg exited with code 1");
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expect(state.reencodeResult).toBeNull();
+  });
+
+  // Stop lands as ffmpeg exits: the run was stopped, and says that, rather than reporting the exit.
+  it("ends a sweep Stop landed in as stopped, not as a failed square", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+    core.exec = (args) => {
+      if (!args.includes("-crf")) return Promise.resolve();
+      stopButton(panel).click();
+      return Promise.resolve(1);
+    };
+
+    await pressRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => c.status)).toEqual(["skipped", "skipped"]);
+    expect(cells[0].error).toBeNull();
+    expect(runNote(panel).textContent).toBe("Stopped: 0 of 2 encoded");
+    expect(logText(panel)).not.toContain("exited with code");
+  });
+
+  it("ends a sample run Stop landed in as stopped, not as failed", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    renderTab();
+    const reencode = renderReencodeTab();
+    core.exec = (args) => {
+      if (!args.includes("-crf")) return Promise.resolve();
+      reencode.stopButton.click();
+      return Promise.resolve(1);
+    };
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(reencode.note.textContent).toBe("Stopped.");
+    expect(error).not.toHaveBeenCalled();
+  });
+});
+
 // Stop closes a core still loading as it closes one encoding, so a run stopped before its core is
 // up ends there and then, on either tab, rather than once a load that would be thrown away is done.
 describe("a Stop while the core is still loading", () => {

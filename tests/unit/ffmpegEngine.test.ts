@@ -176,6 +176,15 @@ describe("the core's virtual filesystem", () => {
     await runFfmpegEncode(ARGS, "in.mp4", new Uint8Array([1, 2, 3, 4]), "out.mp4");
     expect(core.files.size).toBe(0);
   });
+
+  // The whole-file encode: one ffmpeg gave up on is a failure, not an output to save.
+  it("fails a one-shot encode ffmpeg exits non-zero from, and still drops both files", async () => {
+    core.exitCode = 1;
+    await expect(runFfmpegEncode(ARGS, "in.mp4", new Uint8Array([1, 2, 3, 4]), "out.mp4")).rejects.toThrow(
+      /^ffmpeg exited with code 1$/,
+    );
+    expect(core.files.size).toBe(0);
+  });
 });
 
 /** Puts the fake core back the way a test expects to find it. */
@@ -375,6 +384,23 @@ describe("a pooled core", () => {
     // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
     expect(core.terminated).toBe(0);
     expect(worker.has("in.mp4")).toBe(true);
+  });
+
+  // The same for a run whose output is read back: what ffmpeg left of an encode it gave up on
+  // part-way is not the encode, and read back it was saved or measured as if it were.
+  it("fails a run ffmpeg exits non-zero from, reading nothing back and keeping nothing of its output", async () => {
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    core.exitCode = 1;
+    await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow(/^ffmpeg exited with code 1$/);
+    expect(core.files.has("out.mp4")).toBe(false);
+    // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
+    expect(core.terminated).toBe(0);
+    expect(worker.has("in.mp4")).toBe(true);
+    core.exitCode = 0;
+    const { data } = await worker.run(ARGS, "out.mp4");
+    expect(Array.from(data)).toEqual([1, 2, 3]);
+    expect(core.built).toBe(1);
   });
 
   // Blob wants a plain ArrayBuffer-backed view; a view sharing the core's buffer would drag the rest of it along.

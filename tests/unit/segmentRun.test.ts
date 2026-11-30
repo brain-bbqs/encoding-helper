@@ -673,6 +673,19 @@ describe("encodeWindows", () => {
     expect(mb.disposed).toBe(2);
   });
 
+  // ffmpeg reports an encode it gave up on by its exit code, not by rejecting; counted as a success,
+  // what it left behind was measured and shown as the encode.
+  it("fails a stretch's encode ffmpeg exits non-zero from", async () => {
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    core.exec = (args) => Promise.resolve(args.includes("snip1.mp4") ? 1 : 0);
+    await expect(encodeWindows(run, cli, cutInputs(WINDOWS), workers, ui, () => {})).rejects.toThrow(
+      /^ffmpeg exited with code 1$/,
+    );
+    expect(core.execs).toHaveLength(2);
+    expect(core.terminated).toBe(0);
+  });
+
   it("encodes the cut stretches straight from the core that cut them, writing nothing again", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
