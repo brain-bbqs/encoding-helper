@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{n as t,r as n,t as r}f
 
 #### 🐛 Bug Fix
 
-- Whole-file encodes keep their full bar, re-encoding a clicked Compare square shows progress, and encodes now show as failed when ffmpeg exits with an error ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Whole-file encodes keep their full bar, re-encoding a clicked Compare square shows progress, and encodes now show as failed when ffmpeg exits with an error ([#99](https://github.com/brain-bbqs/encoding-helper/pull/99))
 
 ## 1.5.23
 
