@@ -620,8 +620,9 @@ export const GOP_TEACH =
   `to make random-access seeking fast and predictable.</p>`;
 
 /**
- * Under the GOP histogram in the Full Analysis document. The page draws no caption of its own: the
- * bars sit under a heading that already names them, and hovering one reports its own frame count.
+ * Under the GOP histogram in the Full Analysis document, with gopRunNote added once a bar covers a
+ * run of GOPs. The page draws no caption of its own: the bars sit under a heading that already
+ * names them, and hovering one reports its frame count, or for a run, its GOPs and their lengths.
  */
 export const GOP_HISTOGRAM_CAPTION = "GOP length per keyframe interval";
 
