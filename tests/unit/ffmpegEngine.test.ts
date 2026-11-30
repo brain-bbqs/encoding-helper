@@ -456,6 +456,29 @@ describe("a pooled core", () => {
     expect(core.terminated).toBe(1);
   });
 
+  // Either crash leaves the same two things to say: the command is not to blame, and the core has
+  // been replaced.
+  it("ends both crash messages with the same two sentences", async () => {
+    const remainder =
+      "The command itself is sound: run it outside the browser for the exact result. " +
+      "The encoder has been reset, so the next run starts from a fresh core.";
+    const messages: string[] = [];
+    for (const raw of ["Aborted()", "RuntimeError: memory access out of bounds"]) {
+      core.execError = new Error(raw);
+      messages.push(
+        await createFfmpegWorker(1)
+          .run(ARGS, "out.mp4")
+          .then(
+            () => "resolved",
+            (err: Error) => err.message,
+          ),
+      );
+    }
+    expect(messages.map((message) => message.endsWith(`. ${remainder}`))).toEqual([true, true]);
+    expect(messages[0]).toMatch(/^ffmpeg\.wasm crashed part-way through/);
+    expect(messages[1]).toMatch(/^ffmpeg\.wasm ran out of memory/);
+  });
+
   // ffmpeg's own words are the useful part of an ordinary failure; nothing is added to them.
   it("passes an ordinary error through untouched", async () => {
     const worker = createFfmpegWorker(1);

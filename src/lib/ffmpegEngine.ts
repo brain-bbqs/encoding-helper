@@ -322,6 +322,11 @@ export async function runFfmpegEncode(
   }
 }
 
+/** What either crash message ends with: the command is not to blame, and the core was replaced. */
+const CRASH_REMAINDER =
+  "The command itself is sound: run it outside the browser for the exact result. " +
+  "The encoder has been reset, so the next run starts from a fresh core.";
+
 /**
  * Turns a crash inside the core into something a reader can act on. Emscripten's `abort()` says
  * only "Aborted()": the encode it was running is gone, and the reason for it is inside a 30 MB
@@ -335,15 +340,13 @@ function describeFfmpegFailure(err: unknown): string {
       `ffmpeg.wasm ran out of memory (${raw}). The core gets a fixed slice of the tab's memory, and ` +
       `x264 asks for more of it the larger the frame, the longer the segment and the slower the ` +
       `preset. A smaller resolution, fewer or shorter segments, or a quicker preset usually gets ` +
-      `through. The command itself is sound: run it outside the browser for the exact result. The ` +
-      `encoder has been reset, so the next run starts from a fresh core.`
+      `through. ${CRASH_REMAINDER}`
     );
   }
   if (!/abort/i.test(raw)) return raw;
   return (
     `ffmpeg.wasm crashed part-way through (${raw}). The in-browser core is a single-threaded build, ` +
     `and the slowest x264 presets ask far more of it than the faster ones; a quicker preset or a ` +
-    `shorter segment usually gets through. The command itself is sound: run it outside the browser ` +
-    `for the exact result. The encoder has been reset, so the next run starts from a fresh core.`
+    `shorter segment usually gets through. ${CRASH_REMAINDER}`
   );
 }
