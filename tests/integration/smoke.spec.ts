@@ -419,12 +419,17 @@ test.describe("Encoding Helper shell", () => {
           .map((list) => list.closest(".field")!.querySelector(".field-label")!.textContent!),
       }));
 
-    for (const width of [375, 800]) {
-      await page.setViewportSize({ width, height: 800 });
-      const at = await fit();
-      expect(at.page).toBe(at.viewport);
-      expect(at.overflowing).toEqual([]);
-    }
+    const fitsAt = async (widths: number[]): Promise<void> => {
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 800 });
+        const at = await fit();
+        expect(at.page, `at ${width}px`).toBe(at.viewport);
+        expect(at.overflowing, `at ${width}px`).toEqual([]);
+      }
+    };
+
+    // At 480px the field beside the other axes is narrower than the longest label.
+    await fitsAt([375, 480, 800]);
 
     // Where the field has the room, the four resolutions still sit two to a row.
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -434,6 +439,17 @@ test.describe("Encoding Helper shell", () => {
     expect(tops[1]).toBe(tops[0]);
     expect(tops[3]).toBe(tops[2]);
     expect(tops[2]).toBeGreaterThan(tops[0]);
+
+    // A 4K source's dimensions widen the labels: two columns of them come to more than the field
+    // has at 1600px, where the four still sit two to a row.
+    await page.locator(".axis-list-grid .axis-option").evaluateAll((options) => {
+      for (const option of options) {
+        const scale = Number(option.querySelector("input")!.value);
+        const label = option.lastChild!;
+        label.textContent = label.textContent!.replace(/\d+×\d+/, `${3840 * scale}×${2160 * scale}`);
+      }
+    });
+    await fitsAt([375, 480, 1280, 1600]);
   });
 
   // ffmpeg's output is logged at the "info" level, which is also the class the ⓘ wrapper's

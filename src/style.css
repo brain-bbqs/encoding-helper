@@ -1869,12 +1869,12 @@ table.data.matrix-table th.matrix-group-head {
    columns instead of wrapping wherever their pixel-dimension labels happen to break. */
 .axis-list.axis-list-grid {
   display: grid;
-  grid-template-columns: repeat(2, max-content);
+  grid-template-columns: repeat(2, minmax(0, max-content));
 }
 /* Two columns of those labels come to about 320px, 335px with an HD source's dimensions in them,
    which the field only has where its row is wide. Narrower, on a phone or beside the other axes,
    they ran out of the field, over the axis next to it or off the side of the page, so there the
-   four go down one column, and a label wider than the field wraps. */
+   four go down one column. */
 .field:has(> .axis-list-grid) {
   container-type: inline-size;
 }
@@ -1882,9 +1882,13 @@ table.data.matrix-table th.matrix-group-head {
   .axis-list.axis-list-grid {
     grid-template-columns: minmax(0, max-content);
   }
-  .axis-list-grid > .axis-option {
-    white-space: normal;
-  }
+}
+/* A column can still be narrower than its labels: beside the other axes the field can be narrower
+   than the longest label, and two columns of a 4K source's come to about 346px, more than the 340px
+   the field has on some wide pages. A label that does not fit its column wraps rather than running
+   out of the field. */
+.axis-list-grid > .axis-option {
+  white-space: normal;
 }
 .axis-option {
   display: inline-flex;
