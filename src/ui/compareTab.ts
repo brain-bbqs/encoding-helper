@@ -765,10 +765,9 @@ async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
   try {
     if (fill) ui.note.textContent = "Loading ffmpeg.wasm…";
     await selectMatrixCell(run, cell, ui, onProgress);
-    if (fill) {
-      finishFill(fill);
-      ui.note.textContent = sweepNote(matrixProgress(sampledEncode.matrix.cells));
-    }
+    if (fill) finishFill(fill);
+    // Whichever way the square got there, so what an earlier click failed with goes too.
+    ui.note.textContent = sweepNote(matrixProgress(sampledEncode.matrix.cells));
   } catch (err) {
     reportRunFailure(run, err, ui);
   } finally {

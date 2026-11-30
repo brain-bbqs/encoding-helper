@@ -737,7 +737,8 @@ describe("choosing a square", () => {
     settleAbLoad!.resolve();
     await flush();
     expect(square(panel, cells[1]).disabled).toBe(false);
-    expect(runNote(panel).textContent).toBe("");
+    // The grid's sweep note, and no refusal.
+    expect(runNote(panel).textContent).toBe("1 of 2 encoded, 1 failed");
   });
 
   // A square whose output was released is encoded again before the A/B window can have it, which
@@ -867,6 +868,29 @@ describe("choosing a square", () => {
     expect(progressBar(panel).style.display).toBe("none");
     expect(logText(panel)).toContain("left over from the sweep");
     expect(encodes()).toEqual([]);
+  });
+
+  // It ends on the grid's sweep note too, so what an earlier click failed with does not outlast it.
+  it("ends a held square's click on the grid's sweep note after an earlier click failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    const [failed] = makeMatrixCells(buildMatrixCombos(["medium"], ["fast"], [1], ["lanczos"]));
+    Object.assign(failed, { status: "failed", error: "x264 gave up" });
+    sampledEncode.matrix.cells = [...cells, failed];
+    core.exec = (args) => Promise.resolve(args.includes("-crf") ? 1 : 0);
+    const panel = renderTab();
+    square(panel, cells[1]).click();
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+    expect(runNote(panel).textContent).toBe("Failed: ffmpeg exited with code 1");
+
+    square(panel, cells[0]).click();
+    await settleRun(panel);
+
+    expect(abLoads).toHaveLength(1);
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
   });
 
   // Only when the square never gets there is the old one still what the window holds.
