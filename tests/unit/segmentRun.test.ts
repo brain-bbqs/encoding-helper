@@ -511,7 +511,7 @@ describe("prepareRun", () => {
   it("ends as stopped, not failed, when Stop terminates the cut", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     core.exec = () => new Promise(() => {});
     const cutting = prepareRun(run, WINDOWS, acquireWorkers(run, 1, ui), ui).catch((e: unknown) => e);
     await vi.waitFor(() => expect(core.execs).toHaveLength(1));
@@ -834,7 +834,7 @@ describe("encodeWindows", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
-    startRunUi(ui);
+    startRunUi(ui, run);
     core.exec = () => new Promise(() => {});
     const encoding = encodeWindows(run, cli, cutInputs(WINDOWS), workers, ui, () => {});
     await vi.waitFor(() => expect(core.execs).toHaveLength(1));
@@ -920,7 +920,7 @@ describe("the run's user interface", () => {
     const ui = controls();
     logLine(ui.log, "left over from last time");
 
-    const fill = startRunUi(ui);
+    const fill = startRunUi(ui, run);
 
     expect(ui.runButton.disabled).toBe(true);
     expect(ui.stopButton.style.display).toBe("");
@@ -932,11 +932,26 @@ describe("the run's user interface", () => {
     endRunUi(ui);
   });
 
+  // A square encoded again for the A/B window is such a run: the note refusing other runs meanwhile
+  // says only to wait for it, so no Stop is offered beside it either.
+  it("offers no Stop for a run that cannot be stopped", () => {
+    releaseEncoder(run);
+    const ui = controls();
+    const unstoppable = claimEncoder("Compare Quality", false, document.createElement("div"))!;
+
+    startRunUi(ui, unstoppable);
+
+    expect(ui.stopButton.style.display).toBe("none");
+    expect(ui.progress.style.display).toBe("block");
+    endRunUi(ui);
+    releaseEncoder(unstoppable);
+  });
+
   it("hands the buttons back at the end, and leaves Stop the cores of the run it is pressed on", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     await workers[0].load();
-    startRunUi(ui);
+    startRunUi(ui, run);
     ui.runButton.textContent = "Retry 1 failed";
 
     endRunUi(ui);
@@ -956,7 +971,7 @@ describe("the run's user interface", () => {
   // read in full and then answer "Stopped." without encoding anything.
   it("leaves the next run unstopped once the run Stop was pressed on has ended", () => {
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     ui.stopButton.click();
     expect(run.stopped).toBe(true);
 
@@ -973,7 +988,7 @@ describe("the run's user interface", () => {
     const ui = controls();
     const workers = acquireWorkers(run, WINDOWS.length, ui);
     await Promise.all(workers.map((worker) => worker.load()));
-    startRunUi(ui);
+    startRunUi(ui, run);
 
     ui.stopButton.click();
 
@@ -986,7 +1001,7 @@ describe("the run's user interface", () => {
   it("says what failed in the note and the console, and takes the bar away", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     reportRunFailure(run, new Error("ffmpeg exited 1"), ui);
     expect(ui.note.textContent).toBe("Failed: ffmpeg exited 1");
     expect(ui.log.querySelector(".l.error")!.textContent).toBe("ffmpeg exited 1");

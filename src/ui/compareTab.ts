@@ -567,7 +567,7 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
   const retried = new Map<MatrixCell, CellOutcome>();
   if (!fresh) for (const cell of queue) markPending(cell, retried);
   activeQueue = { run, cells: queue, retried };
-  const fill = startRunUi(ui);
+  const fill = startRunUi(ui, run);
   const repaint = (): void => renderMatrixSection(ui);
   repaint();
 
@@ -734,18 +734,35 @@ let selecting: EncoderRun | null = null;
  *
  * Encoding it again takes the encoder like any run, so it is taken here, before anything is
  * awaited, and a click while another run has it is refused and says why.
+ *
+ * That encode is seconds of work, so it shows as a sweep's square does: the bar fills with it over
+ * a console of its own, and ends full once the window has the square. A square still holding its
+ * outputs only loads into the window, which is over before a bar could say anything.
  */
 async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
   const run = claimEncoder("Compare Quality", false, ui.note);
   if (!run) return;
+  const fill = cell.blobs ? null : startRunUi(ui, run);
   ui.runButton.disabled = true;
+  const onProgress = fill
+    ? (fraction: number): void => {
+        fill.style.width = (fraction * 100).toFixed(1) + "%";
+        // Whatever the start or the cutting wrote there is over once the square is encoding.
+        ui.note.textContent = "";
+      }
+    : undefined;
   try {
-    await selectMatrixCell(run, cell, ui);
+    if (fill) ui.note.textContent = "Loading ffmpeg.wasm…";
+    await selectMatrixCell(run, cell, ui, onProgress);
+    if (fill) {
+      finishFill(fill);
+      ui.note.textContent = sweepNote(matrixProgress(sampledEncode.matrix.cells));
+    }
   } catch (err) {
     reportRunFailure(run, err, ui);
   } finally {
     releaseEncoder(run);
-    ui.runButton.disabled = false;
+    endRunUi(ui);
   }
 }
 
@@ -756,8 +773,16 @@ async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
  * is seconds of encoding away from the window, and a ring left on the square still showing for that
  * long reads as the click having missed rather than as work in progress; it goes back only if the
  * square never makes it, since then the old one really is what the window holds.
+ *
+ * `onProgress` follows that encode, for a click showing it as a run of its own. The sweep's winner
+ * has none: it is encoded again under a bar the sweep's squares have already filled.
  */
-async function selectMatrixCell(run: EncoderRun, cell: MatrixCell, ui: MatrixUi): Promise<void> {
+async function selectMatrixCell(
+  run: EncoderRun,
+  cell: MatrixCell,
+  ui: MatrixUi,
+  onProgress: (fraction: number) => void = () => {},
+): Promise<void> {
   const matrix = sampledEncode.matrix;
   const previousKey = matrix.selectedKey;
   matrix.selectedKey = cell.combo.key;
@@ -773,7 +798,7 @@ async function selectMatrixCell(run: EncoderRun, cell: MatrixCell, ui: MatrixUi)
       const inputs = await prepareRun(run, matrixWindows(), workers, ui);
       let bytes: number;
       try {
-        ({ blobs, bytes } = await encodeWindows(run, matrixCliState(cli, cell.combo), inputs, workers, ui, () => {}));
+        ({ blobs, bytes } = await encodeWindows(run, matrixCliState(cli, cell.combo), inputs, workers, ui, onProgress));
       } finally {
         if (holdsEncoder(run)) await dropWholeFileInput(inputs);
       }

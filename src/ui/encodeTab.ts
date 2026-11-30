@@ -274,7 +274,7 @@ async function runSample(windows: SampleWindow[], vt: TrackInfo, ui: RunUi, resu
   // One encoder, one pool: whatever run already has them is the one that was asked for first.
   const run = claimEncoder("Reencode with FFmpeg", true, ui.note);
   if (!run) return;
-  const fill = startRunUi(ui);
+  const fill = startRunUi(ui, run);
   ui.note.textContent = "Loading ffmpeg.wasm…";
   let inputs: RunInputs | null = null;
   try {

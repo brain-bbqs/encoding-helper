@@ -548,12 +548,13 @@ function requestStop(ui: RunUi): void {
   ui.note.textContent = "Stopping…";
 }
 
-/** Readies the progress bar and console for a run, and hands back the bar's fill. */
-export function startRunUi(ui: RunUi): HTMLDivElement {
+/** Readies the progress bar and console for `run`, and hands back the bar's fill. */
+export function startRunUi(ui: RunUi, run: EncoderRun): HTMLDivElement {
   ui.runButton.disabled = true;
-  // Offered by both tabs: a sweep encodes several stretches for every square, and even the one
-  // stretch of a single run can take long enough to want out of.
-  ui.stopButton.style.display = "";
+  // Offered by both tabs' runs: a sweep encodes several stretches for every square, and even the one
+  // stretch of a single run can take long enough to want out of. Not for a run taken as one that
+  // cannot be stopped, since the note refusing other runs meanwhile does not offer it either.
+  ui.stopButton.style.display = run.stoppable ? "" : "none";
   ui.stopButton.disabled = false;
   resetProgressFill(ui.progress, ui.fill);
   clearLog(ui.log);
