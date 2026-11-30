@@ -36,6 +36,10 @@ export interface FakeCoreOptions {
   /** Detaches the array each writeFile is handed, as the real client does by transferring its
    * buffer to the worker. */
   detachWrites?: boolean;
+  /** Counts an exec in flight before its script runs, as the real core does from the moment it is
+   * called, so a Stop pressed inside the script rejects that exec with the core's own error. Unset,
+   * the exec is counted only once its script has returned, and such a Stop leaves it to finish. */
+  execInFlightBeforeScript?: boolean;
 }
 
 export function makeFakeCore(core: FakeCoreControl, options: FakeCoreOptions = {}): new () => unknown {
@@ -47,7 +51,8 @@ export function makeFakeCore(core: FakeCoreControl, options: FakeCoreOptions = {
     private pending: ((err: Error) => void)[] = [];
 
     /** Settles as `outcome` does, unless the core is terminated first. A call whose script ends the
-     * run (Stop pressed inside it) is counted in flight only once that script has returned. */
+     * run (Stop pressed inside it) is counted in flight only once that script has returned; see
+     * `execInFlightBeforeScript` for an exec counted before. */
     private inFlight<T>(outcome: Promise<T>): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         this.pending.push(reject);
@@ -79,7 +84,14 @@ export function makeFakeCore(core: FakeCoreControl, options: FakeCoreOptions = {
       core.execs.push(args);
       this.lastExec = args;
       const log = (message: string): void => this.onLog?.({ message });
-      return this.inFlight(core.exec ? core.exec(args, { log }) : Promise.resolve()).then((code) => code ?? 0);
+      const script = (): Promise<number | void> => (core.exec ? core.exec(args, { log }) : Promise.resolve());
+      if (options.execInFlightBeforeScript) {
+        return new Promise<number>((resolve, reject) => {
+          this.pending.push(reject);
+          script().then((code) => resolve(code ?? 0), reject);
+        });
+      }
+      return this.inFlight(script()).then((code) => code ?? 0);
     }
 
     readFile(): Promise<Uint8Array> {

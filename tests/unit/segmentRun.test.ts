@@ -49,10 +49,11 @@ const fetchFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
 
-// The real client transfers the buffer each write is handed, which detaches the caller's view.
+// The real client transfers the buffer each write is handed, which detaches the caller's view, and
+// the real core counts an exec in flight from the moment it is called, so terminate() fails it.
 vi.mock("@ffmpeg/ffmpeg", async () => {
   const { makeFakeCore } = await import("./helpers/fakeCore");
-  return { FFmpeg: makeFakeCore(core, { detachWrites: true }) };
+  return { FFmpeg: makeFakeCore(core, { detachWrites: true, execInFlightBeforeScript: true }) };
 });
 
 vi.mock("../../src/lib/mediabunny", () => {
