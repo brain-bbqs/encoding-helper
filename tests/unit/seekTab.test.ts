@@ -52,7 +52,7 @@ vi.mock("../../src/lib/mediabunny", () => {
   };
 });
 
-const { renderGopHistogram, renderSeekScatter, renderGopStructure, seekSummaryRows } =
+const { MAX_GOP_BARS, renderGopHistogram, renderSeekScatter, renderGopStructure, seekSummaryRows } =
   await import("../../src/ui/seekTab");
 
 /** Stands in for the loaded file's decodable track; the stub never reads it. */
@@ -631,6 +631,73 @@ describe("renderGopHistogram", () => {
     const bars = Array.from(renderGopHistogram([1, 100]).querySelectorAll<HTMLDivElement>(".bar"));
     expect(bars.map((b) => b.style.height)).toEqual(["2px", "90px"]);
   });
+
+  it("still draws a bar for every GOP of a file with as many GOPs as it has bars", () => {
+    const gop = Array.from({ length: MAX_GOP_BARS }, (_, i) => (i === 7 ? 90 : 30));
+    const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
+    expect(bars.map((b) => b.title)).toEqual(gop.map((len) => `${len} frames`));
+    expect(bars.map((b) => b.style.height)).toEqual(gop.map((len) => `${len}px`));
+    expect(bars.map((b) => b.classList.contains("tall"))).toEqual(gop.map((len) => len === 90));
+  });
+
+  // Past the cap, every bar stands for the same run of consecutive GOPs but the last, which takes
+  // what is left; drawn as tall as the longest in its run, an outlier is not averaged away.
+  describe("past MAX_GOP_BARS GOPs", () => {
+    /** One GOP short of three a bar, so the last bar has two: 20, 30 and 25 frames over and over,
+     * but for a 120-frame GOP fifth and a run of 10, 10 and 35 frames after it. */
+    function threesWithAnOutlier(): number[] {
+      const gop = Array.from({ length: MAX_GOP_BARS * 3 - 1 }, (_, i) => [20, 30, 25][i % 3]);
+      gop[4] = 120;
+      gop.splice(6, 3, 10, 10, 35);
+      return gop;
+    }
+
+    it("draws a bar for each run of consecutive GOPs, naming the run and the lengths in it", () => {
+      const bars = Array.from(renderGopHistogram(threesWithAnOutlier()).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars).toHaveLength(MAX_GOP_BARS);
+      expect(bars.slice(0, 3).map((b) => b.title)).toEqual([
+        "GOPs 1–3: 20–30 frames",
+        "GOPs 4–6: 20–120 frames",
+        "GOPs 7–9: 10–35 frames",
+      ]);
+      expect(bars[bars.length - 1].title).toBe(`GOPs ${MAX_GOP_BARS * 3 - 2}–${MAX_GOP_BARS * 3 - 1}: 20–30 frames`);
+    });
+
+    it("draws each run as tall as its longest GOP, against the longest of all", () => {
+      const bars = Array.from(renderGopHistogram(threesWithAnOutlier()).querySelectorAll<HTMLDivElement>(".bar"));
+      // 30 of the outlier's 120 frames is a quarter of the 90px box.
+      expect(bars.slice(0, 3).map((b) => b.style.height)).toEqual(["22.5px", "90px", "26.25px"]);
+      expect(bars[bars.length - 1].style.height).toBe("22.5px");
+    });
+
+    // Against the file's average, about 25.4 frames here, not the run's own: the third run's 35
+    // frames are well over its own 18.3 but not over the file's.
+    it("calls out a run whose longest GOP is well over the file's average", () => {
+      const bars = Array.from(renderGopHistogram(threesWithAnOutlier()).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars.filter((b) => b.classList.contains("tall")).map((b) => b.title)).toEqual(["GOPs 4–6: 20–120 frames"]);
+    });
+
+    it("names a run of one GOP, and lengths that are all the same, once", () => {
+      const gop = Array.from({ length: MAX_GOP_BARS + 1 }, () => 30);
+      const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars[0].title).toBe("GOPs 1–2: 30 frames");
+      expect(bars[bars.length - 1].title).toBe(`GOP ${MAX_GOP_BARS + 1}: 30 frames`);
+    });
+
+    it("keeps a run too short to see at the floor height", () => {
+      const gop = Array.from({ length: MAX_GOP_BARS * 2 }, (_, i) => (i < 2 ? 1 : 100));
+      const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars.slice(0, 2).map((b) => b.style.height)).toEqual(["2px", "90px"]);
+    });
+
+    it("draws no more bars than the cap for a file of thousands of GOPs", () => {
+      const gop = Array.from({ length: 5_000 }, (_, i) => (i % 7) + 1);
+      const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars).toHaveLength(MAX_GOP_BARS);
+      // 5,000 over 60 bars is 84 a bar, the last taking the 44 left: GOPs 4,957 to 5,000.
+      expect(bars[bars.length - 1].title).toBe("GOPs 4,957–5,000: 1–7 frames");
+    });
+  });
 });
 
 describe("renderGopStructure", () => {
@@ -659,8 +726,28 @@ describe("renderGopStructure", () => {
     state.fps = 30;
     const panel = renderTab();
     expect(gridValue(panel, "Min / Max GOP")).toBe("1 / 7 frames");
-    expect(panel.querySelectorAll(".hist .bar")).toHaveLength(5_000);
-    expect(panel.querySelectorAll<HTMLDivElement>(".hist .bar")[6].style.height).toBe("90px");
+    expect(panel.querySelectorAll(".hist .bar")).toHaveLength(MAX_GOP_BARS);
+    expect(panel.querySelectorAll<HTMLDivElement>(".hist .bar")[0].style.height).toBe("90px");
+  });
+
+  // The page has no caption to put it in, so the line sits under the bars instead.
+  it("says under the histogram how many GOPs a bar stands for once it covers more than one", () => {
+    state.gopLengths = Array.from({ length: MAX_GOP_BARS * 3 }, () => 30);
+    const note = renderTab().querySelector(".hist + .progress-label");
+    expect(note?.textContent).toBe("Each bar covers 3 consecutive GOPs and shows the longest.");
+  });
+
+  it("says a bar covers up to so many GOPs when the last one covers fewer", () => {
+    state.gopLengths = Array.from({ length: 5_000 }, () => 30);
+    const note = renderTab().querySelector(".hist + .progress-label");
+    expect(note?.textContent).toBe("Each bar covers up to 84 consecutive GOPs and shows the longest.");
+  });
+
+  it("says nothing under a histogram whose every bar is one GOP", () => {
+    state.gopLengths = Array.from({ length: MAX_GOP_BARS }, () => 30);
+    const panel = renderTab();
+    expect(panel.querySelector(".hist")).not.toBeNull();
+    expect(panel.querySelector(".hist + .progress-label")).toBeNull();
   });
 
   // No GOP has a shortest or longest length, which a dash says and "0 / 0 frames" does not.

@@ -625,6 +625,15 @@ export const GOP_TEACH =
  */
 export const GOP_HISTOGRAM_CAPTION = "GOP length per keyframe interval";
 
+/**
+ * What a bar of the GOP histogram stands for once each covers a run of GOPs rather than one: added to
+ * the document's caption, and under the bars on the page, which has no caption to add it to. "Up to"
+ * when the last run is shorter than the rest.
+ */
+export function gopRunNote(gopsPerBar: number, lastRunShorter: boolean): string {
+  return `Each bar covers ${lastRunShorter ? "up to " : ""}${gopsPerBar.toLocaleString()} consecutive GOPs and shows the longest.`;
+}
+
 /** What the seeking test measures, above its controls on the page. */
 export const SEEK_TEST_INTRO =
   "Samples N evenly-spaced timestamps across the video and measures how far back the nearest keyframe is, " +
