@@ -18,7 +18,7 @@ import {
 } from "../../src/lib/qualityMatrix";
 import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
-import { logLine } from "../../src/ui/formControls";
+import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
 
 /** What the faked cores were asked to do, and what a test wants an encode to do. */
@@ -861,11 +861,17 @@ describe("choosing a square", () => {
     const cells = sweptGrid();
     const panel = renderTab();
     logLine(runConsole(panel), "left over from the sweep");
+    // The bar as a finished sweep leaves it: shown, full and done.
+    const fill = progressBar(panel).querySelector<HTMLDivElement>(".fill")!;
+    resetProgressFill(progressBar(panel) as HTMLDivElement, fill);
+    finishFill(fill);
 
     square(panel, cells[1]).click();
     await settleRun(panel);
 
-    expect(progressBar(panel).style.display).toBe("none");
+    expect(progressBar(panel).style.display).toBe("block");
+    expect(fill.style.width).toBe("100%");
+    expect(fill.classList.contains("done")).toBe(true);
     expect(logText(panel)).toContain("left over from the sweep");
     expect(encodes()).toEqual([]);
   });
