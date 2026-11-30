@@ -29,18 +29,17 @@ import {
   type RunUi,
 } from "../../src/ui/segmentRun";
 import { deferred } from "./helpers/async";
+import type { FakeCoreControl } from "./helpers/fakeCore";
 
-/** What the faked cores were asked to do, and what a test wants the next exec to do. */
+/** What the faked cores were asked to do, what they wrote and deleted, and what a test wants the
+ * next exec to do (see helpers/fakeCore). */
 const core = vi.hoisted(() => ({
   execs: [] as string[][],
   writes: [] as string[],
   deletes: [] as string[],
   terminated: 0,
-  /** How many bytes a readFile hands back, read off the core's last exec, so outputs can differ. */
-  sizeOf: ((): number => 3) as (args: string[]) => number,
-  /** Stands in for the encode itself; the default finishes at once with nothing said. It resolves
-   * the exit code, as the real core's exec does, and 0 when it resolves nothing. */
-  exec: null as ((args: string[], handle: { log(message: string): void }) => Promise<number | void>) | null,
+  sizeOf: ((): number => 3) as FakeCoreControl["sizeOf"],
+  exec: null as FakeCoreControl["exec"],
 }));
 
 /** The stubbed decoder's answer for an encode's length, and how many Inputs were let go of. */
@@ -50,48 +49,10 @@ const fetchFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
 
-vi.mock("@ffmpeg/ffmpeg", () => {
-  class FakeFFmpeg {
-    private onLog: ((payload: { message: string }) => void) | null = null;
-    /** The command whose output the next read hands back. */
-    private lastExec: string[] = [];
-    /** The execs still in flight, which terminate() fails the way the real core does. */
-    private pending: ((err: Error) => void)[] = [];
-    on(event: string, handler: (payload: { message: string }) => void): void {
-      if (event === "log") this.onLog = handler;
-    }
-    load(): Promise<void> {
-      return Promise.resolve();
-    }
-    terminate(): void {
-      core.terminated++;
-      for (const reject of this.pending) reject(new Error("called FFmpeg.terminate()"));
-      this.pending = [];
-    }
-    writeFile(path: string, data: Uint8Array): Promise<void> {
-      // The real client transfers the buffer it is handed, which detaches the caller's view.
-      structuredClone(data, { transfer: [data.buffer] });
-      core.writes.push(path);
-      return Promise.resolve();
-    }
-    exec(args: string[]): Promise<number> {
-      core.execs.push(args);
-      this.lastExec = args;
-      const log = (message: string): void => this.onLog?.({ message });
-      return new Promise<number>((resolve, reject) => {
-        this.pending.push(reject);
-        (core.exec ? core.exec(args, { log }) : Promise.resolve()).then((code) => resolve(code ?? 0), reject);
-      });
-    }
-    readFile(): Promise<Uint8Array> {
-      return Promise.resolve(new Uint8Array(core.sizeOf(this.lastExec)));
-    }
-    deleteFile(path: string): Promise<void> {
-      core.deletes.push(path);
-      return Promise.resolve();
-    }
-  }
-  return { FFmpeg: FakeFFmpeg };
+// The real client transfers the buffer each write is handed, which detaches the caller's view.
+vi.mock("@ffmpeg/ffmpeg", async () => {
+  const { makeFakeCore } = await import("./helpers/fakeCore");
+  return { FFmpeg: makeFakeCore(core, { detachWrites: true }) };
 });
 
 vi.mock("../../src/lib/mediabunny", () => {

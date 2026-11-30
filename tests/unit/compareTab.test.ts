@@ -20,22 +20,19 @@ import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
 import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
+import type { FakeCoreControl } from "./helpers/fakeCore";
 
-/** What the faked cores were asked to do, and what a test wants an encode to do. */
+/** What the faked cores were asked to do, and what a test wants an encode, a load, a write or a
+ * delete to do (see helpers/fakeCore). `sizeOf` is what the output of an exec comes to, so squares
+ * can differ in size and one can win. */
 const core = vi.hoisted(() => ({
   execs: [] as string[][],
   terminated: 0,
-  /** How many bytes the output of an exec comes to, so squares can differ in size and one can win. */
-  sizeOf: ((): number => 3) as (args: string[]) => number,
-  /** Stands in for the encode itself; the default finishes at once. It is handed what prints a line
-   * to the core's log, and resolves ffmpeg's exit code, as the real core's exec does: 0 when it
-   * resolves nothing. */
-  exec: null as ((args: string[], handle: { log(message: string): void }) => Promise<number | void>) | null,
-  /** Stand in for a core's load, an input written to it and a file deleted from it while set, so a
-   * test can hold one part-way through. All finish at once by default. */
-  load: null as (() => Promise<void>) | null,
-  writeFile: null as ((path: string) => Promise<void>) | null,
-  deleteFile: null as ((path: string) => Promise<void>) | null,
+  sizeOf: ((): number => 3) as FakeCoreControl["sizeOf"],
+  exec: null as FakeCoreControl["exec"],
+  load: null as FakeCoreControl["load"],
+  writeFile: null as FakeCoreControl["writeFile"],
+  deleteFile: null as FakeCoreControl["deleteFile"],
 }));
 
 /** The stubbed decoder's answer for an encode's length. */
@@ -52,50 +49,11 @@ const fetchFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
 
-// ffmpeg.wasm is faked at the core alone, the way segmentRun's tests fake it: the real engine, pool
-// and run code sit between the tab and this class, so a sweep here is the sweep the page runs.
-vi.mock("@ffmpeg/ffmpeg", () => {
-  class FakeFFmpeg {
-    private onLog: ((payload: { message: string }) => void) | null = null;
-    /** The command whose output the next read hands back. */
-    private lastExec: string[] = [];
-    /** The calls still in flight, which terminate() fails the way the real core does. */
-    private pending: ((err: Error) => void)[] = [];
-    /** Settles as `outcome` does, unless the core is terminated first. */
-    private inFlight<T>(outcome: Promise<T>): Promise<T> {
-      return new Promise<T>((resolve, reject) => {
-        this.pending.push(reject);
-        outcome.then(resolve, reject);
-      });
-    }
-    on(event: string, handler: (payload: { message: string }) => void): void {
-      if (event === "log") this.onLog = handler;
-    }
-    load(): Promise<void> {
-      return core.load ? this.inFlight(core.load()) : Promise.resolve();
-    }
-    terminate(): void {
-      core.terminated++;
-      for (const reject of this.pending) reject(new Error("called FFmpeg.terminate()"));
-      this.pending = [];
-    }
-    writeFile(path: string): Promise<void> {
-      return core.writeFile ? this.inFlight(core.writeFile(path)) : Promise.resolve();
-    }
-    exec(args: string[]): Promise<number> {
-      core.execs.push(args);
-      this.lastExec = args;
-      const log = (message: string): void => this.onLog?.({ message });
-      return this.inFlight(core.exec ? core.exec(args, { log }) : Promise.resolve()).then((code) => code ?? 0);
-    }
-    readFile(): Promise<Uint8Array> {
-      return Promise.resolve(new Uint8Array(core.sizeOf(this.lastExec)));
-    }
-    deleteFile(path: string): Promise<void> {
-      return core.deleteFile ? this.inFlight(core.deleteFile(path)) : Promise.resolve();
-    }
-  }
-  return { FFmpeg: FakeFFmpeg };
+// ffmpeg.wasm is faked at the core alone, with the fake segmentRun's tests use: the real engine, pool
+// and run code sit between the tab and it, so a sweep here is the sweep the page runs.
+vi.mock("@ffmpeg/ffmpeg", async () => {
+  const { makeFakeCore } = await import("./helpers/fakeCore");
+  return { FFmpeg: makeFakeCore(core) };
 });
 
 // jsdom has nothing to measure an encode's length with.
