@@ -39,6 +39,8 @@ const INFO: VideoInfo = { fps: 30, width: 640, height: 480 };
 function section(): {
   el: HTMLElement;
   button: HTMLButtonElement;
+  bar: HTMLElement;
+  fill: HTMLElement;
   note: HTMLElement;
   log: HTMLElement;
   result: HTMLElement;
@@ -48,10 +50,17 @@ function section(): {
   return {
     el,
     button: el.querySelector<HTMLButtonElement>("button.btn")!,
+    bar: el.querySelector<HTMLElement>(".progress-wrap")!,
+    fill: el.querySelector<HTMLElement>(".fill")!,
     note: el.querySelector<HTMLElement>(".progress-label")!,
     log: el.querySelector<HTMLElement>(".log-console")!,
     result: el.lastElementChild!.lastElementChild as HTMLElement,
   };
+}
+
+/** What the bar shows: whether it is on the page, how far it is filled, and in which colour. */
+function barState(bar: HTMLElement, fill: HTMLElement): { display: string; width: string; done: boolean } {
+  return { display: bar.style.display, width: fill.style.width, done: fill.classList.contains("done") };
 }
 
 /** Clicks the button and waits for the run behind it to finish. */
@@ -168,33 +177,42 @@ describe("inBrowserEncodeSection", () => {
   });
 
   // A dismissal turns down this encode, not the last one, whose result Full Analysis still reports.
-  it("leaves the last encode's result and console as they were when the picker is dismissed", async () => {
-    const { button, log, result } = section();
+  it("leaves the last encode's result, bar and console as they were when the picker is dismissed", async () => {
+    const { button, bar, fill, log, result } = section();
     const fold = log.closest<HTMLElement>(".log-details")!;
     await run(button);
-    const shown = { result: result.innerHTML, log: log.innerHTML, fold: fold.style.display };
+    const shown = { result: result.innerHTML, log: log.innerHTML, fold: fold.style.display, bar: barState(bar, fill) };
     expect(shown.result).toContain("Encoded Size");
     expect(shown.fold).toBe("");
+    expect(shown.bar).toEqual({ display: "block", width: "100%", done: true });
 
     pickSaveTarget.mockResolvedValue(null);
     await run(button);
 
-    expect({ result: result.innerHTML, log: log.innerHTML, fold: fold.style.display }).toEqual(shown);
+    expect({
+      result: result.innerHTML,
+      log: log.innerHTML,
+      fold: fold.style.display,
+      bar: barState(bar, fill),
+    }).toEqual(shown);
     expect(state.reencodeResult).toEqual({ originalSize: 2_000_000, encodedSize: 1000 });
   });
 
-  it("leaves a failed encode's note and console as they were when the picker is dismissed", async () => {
+  it("leaves a failed encode's note, bar and console as they were when the picker is dismissed", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     runFfmpegEncode.mockRejectedValueOnce(new Error("ffmpeg exited 1"));
-    const { button, log, note } = section();
+    const { button, bar, fill, log, note } = section();
     await run(button);
     const logged = log.innerHTML;
+    const failedBar = barState(bar, fill);
+    expect(failedBar.display).toBe("none");
 
     pickSaveTarget.mockResolvedValue(null);
     await run(button);
 
     expect(note.textContent).toBe("Failed: ffmpeg exited 1");
     expect(log.innerHTML).toBe(logged);
+    expect(barState(bar, fill)).toEqual(failedBar);
   });
 
   // Chosen before the encode, the file is open for writing while it runs; an encode that fails
@@ -234,50 +252,52 @@ describe("inBrowserEncodeSection", () => {
   });
 
   it("advances the bar with the engine's progress, and logs what it says", async () => {
-    const { button, el, log } = section();
+    const { button, fill, log } = section();
     await run(button);
     const [onLog, onProgress] = setFfmpegHandlers.mock.calls[0];
 
     onLog("frame= 120 fps=30");
     onProgress(0.42);
     expect(log.textContent).toContain("frame= 120 fps=30");
-    expect(el.querySelector<HTMLElement>(".fill")!.style.width).toBe("42%");
+    expect(fill.style.width).toBe("42%");
 
     // Clamped, since ffmpeg's ratio can overshoot on a file whose duration it misread.
     onProgress(1.4);
-    expect(el.querySelector<HTMLElement>(".fill")!.style.width).toBe("100%");
+    expect(fill.style.width).toBe("100%");
     onProgress(-1);
-    expect(el.querySelector<HTMLElement>(".fill")!.style.width).toBe("0%");
+    expect(fill.style.width).toBe("0%");
   });
 
-  // The bar is the encode's progress, so it shows from the press, emptied of the encode before it,
-  // and goes again once the encode is over.
+  // The bar is the encode's progress, so it shows from the press, emptied of the encode before it.
   it("shows the bar from the press, emptied of the last encode's", async () => {
-    const { button, el } = section();
-    const bar = el.querySelector<HTMLElement>(".progress-wrap")!;
-    const fill = el.querySelector<HTMLElement>(".fill")!;
-    fill.style.width = "100%";
-    fill.classList.add("done");
+    const { button, bar, fill } = section();
+    await run(button);
 
     // Read before the encode's first wait, so this is the bar as the press left it.
     button.click();
 
-    expect(bar.style.display).toBe("block");
-    expect(fill.style.width).toBe("0%");
-    expect(fill.classList.contains("done")).toBe(false);
+    expect(barState(bar, fill)).toEqual({ display: "block", width: "0%", done: false });
     await vi.waitFor(() => expect(button.disabled).toBe(false));
-    expect(bar.style.display).toBe("none");
   });
 
-  it("says what failed, in the note and in the log, and re-enables the button", async () => {
+  // A finished encode ends on a full bar beside its result, as a sample run and a sweep do, rather
+  // than the bar going in the same moment it fills, before it is ever drawn full.
+  it("leaves a full bar under the encode it finished", async () => {
+    const { button, bar, fill } = section();
+    await run(button);
+    expect(barState(bar, fill)).toEqual({ display: "block", width: "100%", done: true });
+  });
+
+  it("says what failed, in the note and in the log, takes the bar away and re-enables the button", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     runFfmpegEncode.mockRejectedValue(new Error("ffmpeg exited 1"));
-    const { button, note, log } = section();
+    const { button, bar, note, log } = section();
 
     await run(button);
 
     expect(note.textContent).toBe("Failed: ffmpeg exited 1");
     expect(log.textContent).toContain("ffmpeg exited 1");
+    expect(bar.style.display).toBe("none");
     expect(button.disabled).toBe(false);
   });
 
@@ -355,7 +375,7 @@ describe("inBrowserEncodeSection", () => {
   it("saves nothing when the file is closed as the encode comes back", async () => {
     const encoding = deferred<{ data: Uint8Array }>();
     runFfmpegEncode.mockReturnValueOnce(encoding.promise);
-    const { button, note } = section();
+    const { button, bar, note } = section();
     button.click();
     await vi.waitFor(() => expect(runFfmpegEncode).toHaveBeenCalledOnce());
 
@@ -367,6 +387,7 @@ describe("inBrowserEncodeSection", () => {
     expect(downloadBlob).not.toHaveBeenCalled();
     expect(state.reencodeResult).toBeNull();
     expect(note.textContent).toBe("Stopped.");
+    expect(bar.style.display).toBe("none");
     expect(encoderBusy()).toBe(false);
   });
 
@@ -380,7 +401,7 @@ describe("inBrowserEncodeSection", () => {
       abort: vi.fn(),
     };
     pickSaveTarget.mockResolvedValue({ kind: "stream", writable });
-    const { button, note } = section();
+    const { button, bar, note } = section();
     button.click();
     await vi.waitFor(() => expect(writable.write).toHaveBeenCalledOnce());
 
@@ -392,7 +413,9 @@ describe("inBrowserEncodeSection", () => {
     expect(writable.close).toHaveBeenCalledOnce();
     expect(writable.abort).not.toHaveBeenCalled();
     expect(state.reencodeResult).toBeNull();
+    // Ended as stopped, so it ends as a stopped run does, without a bar.
     expect(note.textContent).toBe("Stopped.");
+    expect(bar.style.display).toBe("none");
     expect(encoderBusy()).toBe(false);
   });
 });
