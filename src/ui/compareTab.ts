@@ -431,9 +431,14 @@ async function applyCachedMeasurements(queue: MatrixCell[], checksum: string, ui
   return remaining;
 }
 
-/** Remembers what a square just measured, so a later sweep of this file need not measure it again. */
+/**
+ * Remembers what a square just measured, so a later sweep of this file need not measure it again.
+ *
+ * A square of 0 B is left out: no encode comes to nothing, so it is not a measurement to stand in
+ * for one, and the cache would not read it back as one anyway.
+ */
 function rememberMeasurement(checksum: string | null, cell: MatrixCell): void {
-  if (!checksum || cell.bytes == null) return;
+  if (!checksum || cell.bytes == null || !(cell.bytes > 0)) return;
   const key = cellCacheKey(checksum, cell);
   if (key) {
     matrixCache.writeMeasurement(key, {

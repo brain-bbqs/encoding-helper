@@ -1179,6 +1179,54 @@ describe("running the sweep", () => {
     expect(runButton(panel).textContent).toBe("Run Matrix");
   });
 
+  // Builds before 1.5.24 measured what ffmpeg left of an encode it refused, often nothing, and
+  // remembered it. A square remembered at 0 B was never encoded, so it is encoded now, not read back.
+  it("encodes a square again that an earlier run remembered at 0 B", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const remembered = vi.spyOn(matrixCache, "writeMeasurement");
+    const first = renderTab();
+    await pressRun(first);
+    await settleRun(first);
+    // Ultrafast's record, as such a build left it.
+    const [ultrafastKey, measured] = remembered.mock.calls.find(([, m]) => m.bytes === 300)!;
+    matrixCache.writeMeasurement(ultrafastKey, { ...measured, bytes: 0 });
+    await matrixCache.flush();
+
+    reloadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => [c.status, c.bytes, c.fromCache])).toEqual([
+      ["done", 300, false],
+      ["done", 200, true],
+    ]);
+    expect(logText(panel)).toContain("Read 1 of 2 squares back from earlier runs of this file");
+    // Ultrafast measured, then superfast, the winner, encoded again for the A/B window.
+    expect(encodes().map((args) => args[args.indexOf("-preset") + 1])).toEqual(["ultrafast", "superfast"]);
+    await matrixCache.flush();
+    expect((await matrixCache.readMeasurements([ultrafastKey])).get(ultrafastKey)?.bytes).toBe(300);
+  });
+
+  // Nor does this build remember one, should an encode ever come to nothing.
+  it("keeps a square measured at 0 B out of the cache", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.sizeOf = (args) => (args.includes("ultrafast") ? 0 : 200);
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.bytes)).toEqual([0, 200]);
+    await matrixCache.flush();
+    expect(await storedCount("measurements")).toBe(1);
+  });
+
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.
   it("keeps the sweep going past a square that fails, then encodes it on its own when clicked", async () => {
