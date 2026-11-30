@@ -23,6 +23,7 @@ import {
   OVERALL_BITRATE_INFO,
   PEAK_RATIO_INFO,
   TOO_FEW_FRAMES_NOTE,
+  UNKNOWN_DURATION_NOTE,
   VIDEO_AVERAGE_INFO,
 } from "../lib/explainers";
 import { describeColorSpace, describeFrameCount, describeFrameRate, fmtBits, fmtDur, NO_VALUE } from "../lib/format";
@@ -197,18 +198,20 @@ function renderVideoTrackSection(): HTMLDivElement | null {
 
 /**
  * Which of its three shapes the bitrate card takes, for the page and the document alike: the track's
- * average alone, where there are too few frames to bin (whatever the container declares, since
- * nothing was measured to bear a declaration out); the rate the container declares constant, where
- * the measured windows bear it out; or those windows and their plot.
+ * average alone, where there are too few frames to bin or no duration to bin them across (whatever
+ * the container declares, since nothing was measured to bear a declaration out); the rate the
+ * container declares constant, where the measured windows bear it out; or those windows and their
+ * plot. The average carries which of the two it lacked, so the page names the right one.
  */
 export type BitrateShape =
   | { kind: "declared"; declared: DeclaredBitrate }
-  | { kind: "average" }
+  | { kind: "average"; lacking: "frames" | "duration" }
   | { kind: "timeline"; timeline: BitrateTimeline };
 
 export function bitrateShape(): BitrateShape {
-  const timeline = computeBitrateTimeline(state.samples, state.duration ?? 0);
-  if (!timeline) return { kind: "average" };
+  const duration = state.duration ?? 0;
+  const timeline = computeBitrateTimeline(state.samples, duration);
+  if (!timeline) return { kind: "average", lacking: duration > 0 ? "frames" : "duration" };
   const declared = state.declaredVideoBitrate;
   if (declaresConstantBitrate(declared) && declared && isEffectivelyConstant(timeline)) {
     return { kind: "declared", declared };
@@ -216,7 +219,7 @@ export function bitrateShape(): BitrateShape {
   return { kind: "timeline", timeline };
 }
 
-/** The one figure the card has when there are too few frames to bin: the track's own average. */
+/** The one figure the card has when there is nothing to bin: the track's own average. */
 export function trackAverageRow(vt: TrackInfo): FactRow {
   return { label: "Average", value: fmtBits(vt.bitrate), info: VIDEO_AVERAGE_INFO };
 }
@@ -259,7 +262,7 @@ export function renderBitrateTimelineSection(): HTMLDivElement | null {
   }
   if (shape.kind === "average") {
     sec.append(factGrid([trackAverageRow(vt)]));
-    sec.append(teachBox(TOO_FEW_FRAMES_NOTE, "📈"));
+    sec.append(teachBox(shape.lacking === "duration" ? UNKNOWN_DURATION_NOTE : TOO_FEW_FRAMES_NOTE, "📈"));
     return sec;
   }
 

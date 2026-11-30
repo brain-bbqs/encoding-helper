@@ -559,6 +559,10 @@ export const TOO_FEW_FRAMES_NOTE =
   "There are too few frames here to divide the track into windows of playback, so there is no shape to " +
   "plot. The average is the whole of what the sample table can say about this file's rate.";
 
+export const UNKNOWN_DURATION_NOTE =
+  "This file does not state its duration, so there is no span to divide its frames into windows of " +
+  "playback and no shape to plot. The average is the whole of what can be said about this file's rate.";
+
 export const BITRATE_TIMELINE_TEACH =
   "<b>Bitrate</b> is how many bits it takes to store one second of playback, so it is a major factor determining " +
   "both file size and video quality. " +
