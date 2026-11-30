@@ -227,7 +227,8 @@ function gopBarTitle(
   { min, max }: { min: number; max: number },
   merged: boolean,
 ): string {
-  const frames = (min === max ? String(max) : `${min}–${max}`) + " frames";
+  // A range always ends above one frame, so only a single length can be one frame.
+  const frames = (min === max ? String(max) : `${min}–${max}`) + (max === 1 ? " frame" : " frames");
   if (!merged) return frames;
   const from = (first + 1).toLocaleString();
   const to = (first + count).toLocaleString();

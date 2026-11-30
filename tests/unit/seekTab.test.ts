@@ -632,6 +632,11 @@ describe("renderGopHistogram", () => {
     expect(bars.map((b) => b.style.height)).toEqual(["2px", "90px"]);
   });
 
+  it("names a GOP of one frame in the singular", () => {
+    const bars = Array.from(renderGopHistogram([1, 30]).querySelectorAll<HTMLDivElement>(".bar"));
+    expect(bars.map((b) => b.title)).toEqual(["1 frame", "30 frames"]);
+  });
+
   it("still draws a bar for every GOP of a file with as many GOPs as it has bars", () => {
     const gop = Array.from({ length: MAX_GOP_BARS }, (_, i) => (i === 7 ? 90 : 30));
     const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
@@ -682,6 +687,14 @@ describe("renderGopHistogram", () => {
       const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
       expect(bars[0].title).toBe("GOPs 1–2: 30 frames");
       expect(bars[bars.length - 1].title).toBe(`GOP ${MAX_GOP_BARS + 1}: 30 frames`);
+    });
+
+    // An all-intra file, a keyframe for every frame: 150 GOPs of one frame, three a bar.
+    it("names a run of one-frame GOPs in the singular", () => {
+      const gop = Array.from({ length: 150 }, () => 1);
+      const bars = Array.from(renderGopHistogram(gop).querySelectorAll<HTMLDivElement>(".bar"));
+      expect(bars[0].title).toBe("GOPs 1–3: 1 frame");
+      expect(bars[bars.length - 1].title).toBe("GOPs 148–150: 1 frame");
     });
 
     it("keeps a run too short to see at the floor height", () => {
