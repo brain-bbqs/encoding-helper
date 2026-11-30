@@ -393,6 +393,16 @@ test.describe("Encoding Helper shell", () => {
     await expect(info).toBeVisible();
   });
 
+  // "Select all" ticks every axis, so it sits under the run count it changes rather than over the
+  // first axis's label. jsdom lays nothing out, so only a browser can say where it lands.
+  test("sets the sweep's select all at the right end of its row, under the run count", async ({ page }) => {
+    await loadDemo(page, "&tab=compare");
+    await page.locator(".matrix-settings > summary").click();
+    const link = (await page.locator(".axis-select-all").boundingBox())!;
+    const count = (await page.locator(".matrix-settings-count").boundingBox())!;
+    expect(link.x + link.width).toBeCloseTo(count.x + count.width, 0);
+  });
+
   // ffmpeg's output is logged at the "info" level, which is also the class the ⓘ wrapper's
   // inline-flex rule names. Specificity decides which rule a line takes, and jsdom goes by source
   // order alone, so only a real browser can check it. ffmpeg itself is not run: the lines are

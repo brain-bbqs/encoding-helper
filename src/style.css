@@ -1860,9 +1860,9 @@ table.data.matrix-table th.matrix-group-head {
 }
 .axis-select-all-row {
   /* "Select all" is about the sweep as a whole rather than about any one axis, which is what puts
-     it on a row of its own above the tick lists. */
-  justify-content: space-between;
-  align-items: center;
+     it on a row of its own above the tick lists, and at the row's right end, under the run count it
+     changes, rather than over the first axis's label. */
+  justify-content: flex-end;
   margin-bottom: 4px;
 }
 /* The resolution tick list: two columns so the four options sit as a 2×2 grid, aligned down the
