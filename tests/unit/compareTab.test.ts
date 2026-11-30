@@ -3036,6 +3036,38 @@ describe("the builder a sweep ran with", () => {
     expect(cells[0].bytes).toBe(300);
   });
 
+  // A press refused because the Reencode tab's run has the encoder starts no sweep, so the grid on
+  // show keeps the builder it was measured with.
+  it("keeps the sweep's builder for its squares when a Run Matrix press is refused", async () => {
+    const { panel, cells } = await sweptToTheEnd();
+    cells[0].blobs = null;
+    moveBuilder();
+    // The sample run encodes at the builder's medium quality, CRF 25, which no square here uses.
+    const held = deferred<void>();
+    core.exec = (args) => (args[args.indexOf("-crf") + 1] === "25" ? held.promise : Promise.resolve());
+    const reencode = renderReencodeTab();
+    const swept = encodes().length;
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(encodes()).toHaveLength(swept + 1), WAIT);
+
+    runButton(panel).click();
+    await flush();
+    expect(runNote(panel).textContent).toBe(
+      "An encode is already running on the Reencode with FFmpeg tab. Wait for it to finish or stop it.",
+    );
+    held.resolve();
+    await vi.waitFor(() => expect(settleAbLoad).not.toBeNull(), WAIT);
+    settleAbLoad!.resolve();
+    settleAbLoad = null;
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(sampledEncode.matrix.cells).toBe(cells);
+    square(panel, cells[0]).click();
+    await awaitRun(panel);
+
+    expect(atSweptBuilder(encodes().at(-1)!)).toBe(true);
+  });
+
   it("retries a failed square at the builder its neighbours were measured with", async () => {
     const { panel, cells } = await sweepWithOneFailure();
     await settleRun(panel);
