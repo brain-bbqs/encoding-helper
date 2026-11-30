@@ -136,7 +136,7 @@ describe("renderBitrateTimelineSection", () => {
     expect(section!.textContent).not.toContain("constant bitrate");
   });
 
-  it("shows the too-few-frames card, not the constant one, for a declaring file with no known duration", () => {
+  it("shows the unknown-duration card, not the constant one, for a declaring file with no known duration", () => {
     loadFile({
       durationSec: 30,
       samples: samples(600, 30, () => 1000),
@@ -145,8 +145,19 @@ describe("renderBitrateTimelineSection", () => {
     state.duration = null;
     const section = renderBitrateTimelineSection();
     expect(gridRows(section!).map((row) => row.label)).toEqual(["Average"]);
-    expect(section!.textContent).toContain("too few frames");
+    expect(section!.textContent).toContain("does not state its duration");
     expect(section!.textContent).not.toContain("constant bitrate");
+  });
+
+  // Six hundred frames are plenty to window; what is missing is the span to lay them across, and
+  // the card says that rather than blaming the frame count.
+  it("says the duration is missing, not that frames are too few, for a long file of unknown duration", () => {
+    loadFile({ durationSec: 30, samples: samples(600, 30, () => 1000) });
+    state.duration = null;
+    const section = renderBitrateTimelineSection();
+    expect(chartOf(section)).toBeNull();
+    expect(section!.textContent).toContain("does not state its duration");
+    expect(section!.textContent).not.toContain("too few frames");
   });
 
   // A btrt whose maximum is above its average declares a variable rate, so neither the flat frames

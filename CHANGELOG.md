@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.23
+
+#### 🐛 Bug Fix
+
+- The bitrate card now says a file's duration is unknown, instead of that it has too few frames, when that is why it draws no plot ([#97](https://github.com/brain-bbqs/encoding-helper/pull/97))
+
 ## 1.5.22
 
 #### 🐛 Bug Fix
@@ -186,12 +192,36 @@
 
 - The Chromatic snapshots now capture each page at phone and tablet sizes in both orientations as well as desktop, and fail by naming any element that runs off the side of the screen ([#51](https://github.com/brain-bbqs/encoding-helper/pull/51))
 
+## 1.4.3
+
+#### 🏠 Internal
+
+- Updated the js-yaml dependency to 4.3.2 ([#49](https://github.com/brain-bbqs/encoding-helper/pull/49))
+
+## 1.4.2
+
+#### 🏠 Internal
+
+- Updated Vitest and its coverage plugin to version 5 ([#48](https://github.com/brain-bbqs/encoding-helper/pull/48))
+
 ## 1.4.1
 
 #### 🏠 Internal
 
 - Unit tests now cover file loading, the Full Analysis document, the sample picker, the in-browser encode, the mp4box feeding loop and several previously untested modules, taking coverage from 63% to 81% ([#44](https://github.com/brain-bbqs/encoding-helper/pull/44))
 - Unit tests now cover the sweep and sample-encode runners, seeking test, demos page, A/B panel and remaining modules, taking coverage from 81% to 99.9% ([#45](https://github.com/brain-bbqs/encoding-helper/pull/45))
+
+## 1.4.0
+
+#### 🚀 Enhancement
+
+- Removed Google Analytics and its cookie consent banner, so the app no longer tracks visits ([#43](https://github.com/brain-bbqs/encoding-helper/pull/43))
+
+## 1.3.4
+
+#### 🏠 Internal
+
+- Removed dead code and merged duplicated logic across the codebase, with no visible change ([#39](https://github.com/brain-bbqs/encoding-helper/pull/39))
 
 ## 1.3.3
 
@@ -240,7 +270,6 @@
 - Compare Quality sweeps **Frame rates** as a fourth axis, as fractions of the source's own, and names the rate over each block of rows it produced ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
 - A card above the file picker says what the app is for and what EMBER and behavioral annotation want out of an encode, while the Educational switch is on ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
 - Option labels drop the word "default", and the **Segments** field drops its ⓘ ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
-- The sweep's settings bar works its axes out to a total, e.g. `2 × 5 × 2 = 20` squares ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
 - The sweep's settings bar counts its total in runs, e.g. `2 × 5 × 2 = 20 runs` ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
 - The **Reuse earlier measurements** tick is gone: a sweep always reads back what an earlier run of the file measured, and the footer's cache button still forgets it ([#35](https://github.com/brain-bbqs/encoding-helper/pull/35))
 
@@ -528,6 +557,12 @@
 #### 🚀 Enhancement
 
 - Added logo and favicon assets, wired into the browser tab, the app title and the README ([#8](https://github.com/brain-bbqs/encoding-helper/pull/8))
+
+## 0.2.1
+
+#### 🐛 Bug Fix
+
+- Backslashes in the report's Markdown table cells are now escaped, so they no longer change what a cell shows ([#7](https://github.com/brain-bbqs/encoding-helper/pull/7))
 
 ## 0.2.0
 
