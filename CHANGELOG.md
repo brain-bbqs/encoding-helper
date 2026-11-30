@@ -4,7 +4,7 @@
 
 #### 🐛 Bug Fix
 
-- The bitrate card now says a file's duration is unknown, instead of that it has too few frames, when that is why it draws no plot ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- The bitrate card now says a file's duration is unknown, instead of that it has too few frames, when that is why it draws no plot ([#97](https://github.com/brain-bbqs/encoding-helper/pull/97))
 
 ## 1.5.22
 
