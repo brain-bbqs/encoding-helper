@@ -693,11 +693,17 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
         // Stop pressed while the winner was being encoded again for the window: the run was
         // stopped, and says so, rather than reading as a winner the browser could not show.
         throwIfStopped(run);
-        // The sweep measured everything it was asked to; only the preview of the winner failed,
-        // which is a browser that will not decode what ffmpeg just wrote. Reporting that as the
-        // run failing would throw away a grid full of good measurements.
+        // The sweep measured everything it was asked to; only getting the winner into the window
+        // failed. Reporting that as the run failing would throw away a grid full of good
+        // measurements.
         console.error("[encoding-helper] could not show the best square:", err);
-        logLine(ui.log, "Encoded fine, but could not be shown: " + errorMessage(err), "warn");
+        // A winner whose outputs were released is encoded again first, and takes them only once
+        // that encode is through, so one still without any failed there rather than at a browser
+        // that will not decode what ffmpeg wrote.
+        const step = best.blobs
+          ? "Encoded fine, but could not be shown: "
+          : "Measured fine, but could not be encoded again for the A/B window: ";
+        logLine(ui.log, step + errorMessage(err), "warn");
       }
     }
     finishFill(fill);
