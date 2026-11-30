@@ -4,7 +4,7 @@
 
 #### 🐛 Bug Fix
 
-- A whole-file encode ends on a full bar, a clicked Compare square shows its re-encode's progress, and encodes ffmpeg gives up on report as failed ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Whole-file encodes keep their full bar, re-encoding a clicked Compare square shows progress, and encodes now show as failed when ffmpeg exits with an error ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
 
 ## 1.5.23
 
