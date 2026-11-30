@@ -787,6 +787,8 @@ describe("choosing a square", () => {
     logLine(runConsole(panel), "left over from the sweep");
 
     square(panel, cells[1]).click();
+    // Read before anything is awaited: what the run says until its encode has progress to show.
+    expect(runNote(panel).textContent).toBe("Loading ffmpeg.wasm…");
     await vi.waitFor(() => expect(encodes()).toHaveLength(1), WAIT);
 
     expect(progressBar(panel).style.display).toBe("block");
@@ -814,6 +816,23 @@ describe("choosing a square", () => {
     expect(runNote(panel).textContent).toBe("");
     expect(stopButton(panel).style.display).toBe("none");
     expect(encoderBusy()).toBe(false);
+  });
+
+  // It ends as a sweep does, on what the grid failed or skipped, rather than on nothing.
+  it("ends a released square's encode on the grid's sweep note", async () => {
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    const [failed] = makeMatrixCells(buildMatrixCombos(["medium"], ["fast"], [1], ["lanczos"]));
+    Object.assign(failed, { status: "failed", error: "x264 gave up" });
+    sampledEncode.matrix.cells = [...cells, failed];
+    const panel = renderTab();
+
+    square(panel, cells[1]).click();
+    await awaitRun(panel);
+    await settleRun(panel);
+
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
   });
 
   // The same encode failing reads as a sweep's run failing: what went wrong, under no bar.
