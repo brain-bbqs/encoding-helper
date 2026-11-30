@@ -192,12 +192,16 @@ async function runSeekingTest(
 export const HIST_HEIGHT_PX = 90;
 export const HIST_MIN_BAR_PX = 2;
 
+/** The gap between each two bars of the histogram, in px; the `.hist` rule in both stylesheets
+ * gives the same figure. */
+export const HIST_BAR_GAP_PX = 2;
+
 /**
- * The most bars the histogram draws. The bars share the row with a 2px gap between each two (the
- * `.hist` rule in both stylesheets), so N bars in a row W px wide are (W - 2(N - 1)) / N px each,
- * and from a few hundred GOPs they have no width left at all. The narrowest the row is drawn, as
- * measured in Chromium at a 375px viewport, is 251px in the Full Analysis preview (269px on the
- * Inspect card, 317px in the saved document), where sixty bars are still about 2.2px each.
+ * The most bars the histogram draws. The bars share the row with HIST_BAR_GAP_PX between each two,
+ * so N bars in a row W px wide are (W - HIST_BAR_GAP_PX × (N - 1)) / N px each, and from a few
+ * hundred GOPs they have no width left at all. The narrowest the row is drawn, as measured in
+ * Chromium at a 375px viewport, is 251px in the Full Analysis preview (269px on the Inspect card,
+ * 317px in the saved document), where sixty bars are still about 2.2px each.
  */
 export const MAX_GOP_BARS = 60;
 

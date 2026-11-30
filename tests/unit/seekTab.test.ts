@@ -743,6 +743,13 @@ describe("renderGopStructure", () => {
     expect(note?.textContent).toBe("Each bar covers up to 84 consecutive GOPs and shows the longest.");
   });
 
+  // An hour of all-intra video at 30 fps: 1,800 GOPs a bar, which divides it evenly.
+  it("writes a bar's count of GOPs with a thousands separator", () => {
+    state.gopLengths = Array.from({ length: 108_000 }, () => 1);
+    const note = renderTab().querySelector(".hist + .progress-label");
+    expect(note?.textContent).toBe("Each bar covers 1,800 consecutive GOPs and shows the longest.");
+  });
+
   it("says nothing under a histogram whose every bar is one GOP", () => {
     state.gopLengths = Array.from({ length: MAX_GOP_BARS }, () => 30);
     const panel = renderTab();
