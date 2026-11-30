@@ -44,7 +44,16 @@ import {
 import { drainWithPool } from "../lib/ffmpegPool";
 import { cli, currentVideoInfo, sampledEncode, state, videoTrackInfo } from "../lib/state";
 import { estimateForWindows, type SizeEstimate, windowsSeconds } from "../lib/sizeEstimate";
-import type { MatrixCell, MatrixCombo, MatrixQuality, SampleWindow, Scaler, TrackInfo, X264Preset } from "../lib/types";
+import type {
+  CliState,
+  MatrixCell,
+  MatrixCombo,
+  MatrixQuality,
+  SampleWindow,
+  Scaler,
+  TrackInfo,
+  X264Preset,
+} from "../lib/types";
 import { loadEncodedIntoAB, onAbDisplaced } from "./abPanel";
 import { fieldHead, finishFill, logLine } from "./formControls";
 import { renderMatrixSummary, renderMatrixTable } from "./matrixPanel";
@@ -332,6 +341,9 @@ async function runMatrix(ui: MatrixUi): Promise<void> {
   if (!run) return;
   matrix.cells = makeMatrixCells(combos);
   matrix.selectedKey = null;
+  // Fixed for the grid as its stretches are (see sampleSweep), and for the same reason: a square
+  // encoded after the Reencode tab's builder has moved is still measured as its neighbours were.
+  matrix.cli = { ...cli };
   await encodeCells(run, matrix.cells, ui, true);
 }
 
@@ -401,7 +413,18 @@ async function fileChecksum(): Promise<string | null> {
 function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
   const info = currentVideoInfo();
   if (!info) return null;
-  return measurementKey(checksum, buildFfmpegArgs(matrixCliState(cli, cell.combo), info), matrixWindows());
+  return measurementKey(checksum, buildFfmpegArgs(squareCli(cell), info), matrixWindows());
+}
+
+/**
+ * The settings a square is encoded with: its own combination, over the builder the sweep ran with.
+ *
+ * Read by every encode of a square (the sweep, a retry, the winner and a click into the A/B window),
+ * by its cache key and by the command under the grid, so all of them describe the one encode that
+ * was measured. The live builder stands in only for a grid with none recorded.
+ */
+function squareCli(cell: MatrixCell): CliState {
+  return matrixCliState(sampledEncode.matrix.cli ?? cli, cell.combo);
 }
 
 /**
@@ -631,17 +654,10 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
           showProgress();
           const startedAt = performance.now();
           try {
-            const encoded = await encodeWindows(
-              run,
-              matrixCliState(cli, cell.combo),
-              prepared,
-              [worker],
-              ui,
-              (fraction) => {
-                inFlight.set(cell.combo.key, fraction);
-                showProgress();
-              },
-            );
+            const encoded = await encodeWindows(run, squareCli(cell), prepared, [worker], ui, (fraction) => {
+              inFlight.set(cell.combo.key, fraction);
+              showProgress();
+            });
             const elapsedMs = performance.now() - startedAt;
             markMeasured(
               cell,
@@ -808,19 +824,18 @@ async function selectMatrixCell(
     let blobs = cell.blobs;
     if (!blobs) {
       // Its outputs were dropped to stay inside the memory budget, so the square is encoded again,
-      // over the same stretches the sweep measured, which are usually still cut and waiting. All of
-      // them, not just one: the window plays every stretch the square was measured over.
+      // with the command the sweep measured it with, over the same stretches, which are usually still
+      // cut and waiting. All of them, not just one: the window plays every stretch the square was
+      // measured over. That comes to the bytes the sweep measured, so its figures stay as they are.
       const workers = acquireWorkers(run, matrixWindows().length, ui);
       const inputs = await prepareRun(run, matrixWindows(), workers, ui);
-      let bytes: number;
       try {
-        ({ blobs, bytes } = await encodeWindows(run, matrixCliState(cli, cell.combo), inputs, workers, ui, onProgress));
+        blobs = (await encodeWindows(run, squareCli(cell), inputs, workers, ui, onProgress)).blobs;
       } finally {
         if (holdsEncoder(run)) await dropWholeFileInput(inputs);
       }
       throwIfStopped(run);
       cell.blobs = blobs;
-      cell.bytes = bytes;
     }
     // The Duration field goes back to the length the grid was measured with, which it may have been
     // moved off since. The A/B window draws the original from the windows passed below.
@@ -839,7 +854,14 @@ async function selectMatrixCell(
     throw err;
   } finally {
     if (selecting === run) selecting = null;
-    if (holdsEncoder(run)) repaintMatrix(ui);
+    if (holdsEncoder(run)) {
+      // A square encoded again holds its outputs as a swept one does, so the grid goes back inside
+      // the same budget, sparing whichever square the window is now playing (the one just loaded, or
+      // the one it kept when that load failed). Not before the load: until the window swaps, it is
+      // still playing the square that would go first.
+      evictBeyondBudget(matrix.cells, MATRIX_RETAINED_BYTES, matrix.selectedKey);
+      repaintMatrix(ui);
+    }
   }
 }
 
@@ -963,7 +985,9 @@ function repaintMatrix(ui: MatrixUi): void {
  * file, which is a job for ffmpeg on the machine holding the data, not for a browser tab. So the
  * winner (or whichever square was clicked instead of it) is written out as the command that
  * reproduces it, with everything the sweep does not touch (keyframe interval, B-frames, audio,
- * faststart) taken from the Reencode with FFmpeg tab as it stands.
+ * faststart) taken from the Reencode with FFmpeg tab as it stood when the sweep ran. So the command
+ * is the one for what was measured and is showing; a later change there shows in that tab's own
+ * command.
  */
 function renderSelectedCommand(sec: HTMLDivElement): void {
   sec.innerHTML = "";
@@ -978,6 +1002,6 @@ function renderSelectedCommand(sec: HTMLDivElement): void {
   sec.append(h("h2", null, "Run This Setting with ffmpeg"));
   // Named the way the Reencode tab's command and the saved file are. Only here, for display: the
   // measurement cache keys on the default-named arguments (cellCacheKey), which renaming would orphan.
-  const args = buildFfmpegArgs(matrixCliState(cli, cell.combo), info, undefined, encodedFileName(state.format));
+  const args = buildFfmpegArgs(squareCli(cell), info, undefined, encodedFileName(state.format));
   sec.append(cmdBlock(formatCliCommand(args)).wrap);
 }

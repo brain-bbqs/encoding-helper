@@ -221,6 +221,9 @@ interface MatrixState {
   /** Every stretch each square covered, one or several, as the sweep sampled them. Empty only
    * before a sweep or when the sampler returned none (a file of unknown length, say). */
   windows: SampleWindow[];
+  /** The command builder as the sweep found it, which every encode of the grid's squares reads for
+   * the settings the sweep does not vary; null before a sweep. */
+  cli: CliState | null;
   running: boolean;
   /** The combination showing in the A/B window. */
   selectedKey: string | null;
