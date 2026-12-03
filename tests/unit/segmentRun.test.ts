@@ -672,31 +672,9 @@ describe("encodeWindows", () => {
     }
   });
 
-  // Trimmed out of the whole video, a stretch keeps the source's own timestamps, which the trim
-  // itself rebases.
-  it("does not move the whole video to zero when it trims a stretch out of it", async () => {
-    const ui = controls();
-    const workers = acquireWorkers(run, 1, ui);
-    const data = new Uint8Array(8);
-    const inputs: RunInputs = {
-      windows: WINDOWS,
-      names: ["et_in.mp4", "et_in.mp4"],
-      data: [data, data],
-      preCut: false,
-      wholeFileOn: workers,
-    };
-    await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
-    expect(core.execs).toHaveLength(2);
-    for (const args of core.execs) {
-      expect(args[args.indexOf("-vf") + 1]).toBe(
-        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-      );
-      expect(args.join(" ")).not.toContain("STARTPTS");
-    }
-  });
-
   // Trimmed after -i so the cut is frame-accurate: the two sides of the A/B window need to show the
-  // same content, not merely start close to it.
+  // same content, not merely start close to it. The trim rebases the source's own timestamps, so the
+  // chain does not move the video to zero itself.
   it("trims the whole video itself when the stretches could not be cut out beforehand", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
@@ -708,10 +686,15 @@ describe("encodeWindows", () => {
       preCut: false,
       wholeFileOn: workers,
     };
-    await encodeWindows(run, cli, inputs, workers, ui, () => {});
+    await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
     expect(afterInput(core.execs[0], 6)).toEqual(["-i", "et_in.mp4", "-ss", "0", "-t", "2"]);
     expect(afterInput(core.execs[1], 6)).toEqual(["-i", "et_in.mp4", "-ss", "6", "-t", "2"]);
     expect(core.writes).toEqual(["et_in.mp4"]);
+    for (const args of core.execs) {
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+    }
   });
 
   // The core's own progress events are a fraction of the whole input, so a stretch of a long file
