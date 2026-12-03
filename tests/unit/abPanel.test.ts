@@ -190,22 +190,79 @@ function requestedSeconds(): { original: number[]; encoded: number[] } {
 }
 
 /**
- * The frames asked of the stretches' sinks, as `[stretch, frame]`, for an encode at `rate` frames a
- * second.
+ * How ffmpeg's mp4 muxer times a video track at each frame rate these tests play at: the track's
+ * timescale (ticks a second) and how many ticks apart its frames start.
  *
- * Read the way the sink under the panel would read them: a stretch's frames start at its own 0 and
- * a frame apart, and mediabunny hands back the last frame starting at or before the time asked for,
- * so the frame is the seconds into the stretch times the rate, rounded down. Nudged by a millionth
- * of a frame first, since mediabunny rounds away the floating-point dust that can leave a whole
- * number of frames a hair under itself.
+ * Read off real encodes with ffprobe (the video stream's `time_base` and its packets' `duration`),
+ * made with the app's own arguments: the muxer doubles the encoder's 1/rate time base until it
+ * reaches 10000 ticks a second, so 30 fps is 15360 ticks with frames 512 apart, while the NTSC rates
+ * keep the 30000 and 60000 of their own 1001ths.
+ */
+const MP4_TIMING = new Map<number, { timescale: number; frameTicks: number }>([
+  [10, { timescale: 10240, frameTicks: 1024 }],
+  [15, { timescale: 15360, frameTicks: 1024 }],
+  [24, { timescale: 12288, frameTicks: 512 }],
+  [25, { timescale: 12800, frameTicks: 512 }],
+  [30, { timescale: 15360, frameTicks: 512 }],
+  [50, { timescale: 12800, frameTicks: 256 }],
+  [60, { timescale: 15360, frameTicks: 256 }],
+  [30000 / 1001, { timescale: 30000, frameTicks: 1001 }],
+  [60000 / 1001, { timescale: 60000, frameTicks: 1001 }],
+]);
+
+/** mediabunny's own `roundIfAlmostInteger` (in its misc.js, which the package does not export),
+ * copied as it is: a count of ticks within ten ulps of a whole one is taken as that whole one, and
+ * anything further off is left as it is. */
+function roundIfAlmostInteger(value: number): number {
+  const rounded = Math.round(value);
+  return Math.abs(value / rounded - 1) < 10 * Number.EPSILON ? rounded : value;
+}
+
+/**
+ * The frame mediabunny hands back for `seconds` into a track at `rate` frames a second, or -1 for
+ * none: the seconds turned into the track's ticks with mediabunny's own rounding, then the last
+ * frame starting at or before them, as its mp4 demuxer looks a timestamp up. Asked past the track's
+ * last frame (`frames` of them, when given), it hands back the last one.
+ *
+ * Rounding only within ten ulps is what lets a time a hair short of a frame's start, by more than
+ * floating point's own dust, read as the frame before.
+ */
+function mediabunnyFrame(seconds: number, rate: number, frames = Infinity): number {
+  const timing = MP4_TIMING.get(rate);
+  if (!timing) throw new Error(`No mp4 timing for ${rate} fps: add it, read off an encode with ffprobe`);
+  const ticks = roundIfAlmostInteger(seconds * timing.timescale);
+  let frame = Math.floor(ticks / timing.frameTicks);
+  // Settled against the ticks themselves, since the division can round across a whole number.
+  while (frame * timing.frameTicks > ticks) frame--;
+  while ((frame + 1) * timing.frameTicks <= ticks) frame++;
+  return Math.max(-1, Math.min(frame, frames - 1));
+}
+
+/** How many frames start inside `seconds` of a track at `rate`, as the muxer laid them out. */
+function framesIn(seconds: number, rate: number): number {
+  const timing = MP4_TIMING.get(rate)!;
+  return Math.ceil(roundIfAlmostInteger(seconds * timing.timescale) / timing.frameTicks);
+}
+
+/**
+ * The frames asked of the stretches' sinks, as `[stretch, frame]`, for an encode at `rate` frames a
+ * second whose stretches each run the stub's `stretchSeconds`: each read the way mediabunny would
+ * read it (see `mediabunnyFrame`).
  */
 function encodedFrames(rate: number): [number, number][] {
+  const frames = framesIn(stretchSeconds, rate);
   return frameRequests
     .filter((r) => r.track !== state.videoTrack)
     .map((r) => [
       sampledEncode.abSegments.findIndex((seg) => seg.sink === r.sink),
-      Math.floor(r.seconds * rate + 1e-6),
+      mediabunnyFrame(r.seconds, rate, frames),
     ]);
+}
+
+/** The source frames asked of the original's sink, for a source at `rate` frames a second, each
+ * read the way mediabunny would read it. */
+function originalFrames(rate: number): number[] {
+  return requestedSeconds().original.map((seconds) => mediabunnyFrame(seconds, rate));
 }
 
 /** `[stretch, frame]` for each of a stretch's frames from `first` to `last`, in order. */
@@ -855,8 +912,7 @@ describe("playback", () => {
     play.click();
     // A frame is 33.3 ms; four of them land inside 101 ms.
     await vi.advanceTimersByTimeAsync(101);
-    const frames = requestedSeconds().encoded.map((t) => Math.floor(t * 30 + 1e-6));
-    expect(frames).toEqual([15, 16, 17, 18]);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 15, 18));
   });
 
   // Each playhead is parked just short of the end of a frame. Wakes timed from there would each sit
@@ -975,8 +1031,7 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(encodedFrames(15)).toEqual(framesOf(0, 0, 6));
     // Every other frame of the 30 fps source.
-    const original = requestedSeconds().original.map((t) => Math.floor(t * 30 + 1e-6));
-    expect(original).toEqual([0, 2, 4, 6, 8, 10, 12]);
+    expect(originalFrames(30)).toEqual([0, 2, 4, 6, 8, 10, 12]);
   });
 
   // The reel is every stretch end to end, played through and then back to the first, the way a
