@@ -1449,6 +1449,32 @@ describe("playback on a coarse clock", () => {
     expect(encodedFrames(30)).toEqual(framesOf(0, 0, 12));
   });
 
+  // A timer's delay is whole milliseconds, so the wait is rounded up, less a hair first so that a
+  // whole number floating point left a hair over stays itself. A millionth of a millisecond was more
+  // than a hair: a clock whose readings fall between milliseconds, as a real one's do, can leave a
+  // wait just over a whole number by less than that, here 16.0000005ms at 59.94 fps (the loop's
+  // first reading is 0.6833328ms after Play's), and the wake came before the frame it was for.
+  it("never wakes for a frame before the clock has reached it at 59.94 fps", async () => {
+    const rate = 60000 / 1001;
+    const host = hostSection();
+    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: rate }, host, totalsFor(1));
+    const playedAt = performance.now();
+    let reads = 0;
+    readClockThrough((now) => (reads++ === 0 ? now : now + 0.6833328));
+    frameRequests.length = 0;
+    // The seconds of each encoded frame asked for before the clock had reached them.
+    const early: number[] = [];
+    frameAt = async (seconds, track) => {
+      if (track !== state.videoTrack && performance.now() - playedAt < seconds * 1000) early.push(seconds);
+      return null;
+    };
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(early).toEqual([]);
+    // Up to 0.1001s, where frame 6 starts: the clock reads ahead of the fake timers by then.
+    expect(encodedFrames(rate)).toEqual(framesOf(0, 0, 6));
+  });
+
   // Trusting the timer over the clock is only ever for a reading short of the frame the timer was
   // set for. A draw slower than a frame leaves the clock ahead of it, and the frames it ran past are
   // dropped rather than the reel slowed down to show them.

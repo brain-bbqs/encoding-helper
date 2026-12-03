@@ -641,9 +641,12 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
         await drawAt(relT);
         const wait = nextWall - performance.now();
         // Rounded up: a timer's delay is whole milliseconds, so 33.3 would wake at 33, a fraction
-        // before the next frame, and ask for the one just drawn a second time. Less a hair first, so
-        // a whole number that floating point left a hair over (100.00000000000006) stays itself.
-        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait - 1e-6)));
+        // before the next frame. Less a hair first, so a whole number that floating point left a
+        // hair over (100.00000000000006) stays itself. A billionth of a millisecond is that hair:
+        // floating point's dust on a wait this size is a hundred-thousandth of it, while the clock's
+        // readings fall between whole milliseconds and can leave a wait over one by less than a
+        // millionth (16.0000005 at 59.94 fps), which a millionth's leeway woke a hair early for.
+        if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait - 1e-9)));
       }
     } catch (err) {
       // A frame that will not decode ends playback rather than leaving the button stuck on "Pause".
