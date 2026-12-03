@@ -1600,4 +1600,28 @@ describe("playback on a coarse clock", () => {
     const frames = encodedFrames(30);
     expect(frames.filter((frame, i) => i === 0 || frame[1] !== frames[i - 1][1])).toEqual(framesOf(0, 9, 12));
   });
+
+  // The same scrub made while the loop waits on a frame rather than on its timer, which is where
+  // most of a frame's time goes. The wake for the timeline the scrub left is noted before that draw,
+  // so the scrub clears it; noted after, it came back once the frame did, and the reel snapped back
+  // to 1.63s and stalled there.
+  it("follows the playhead back when it is scrubbed while a frame is decoding", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    // Every encoded frame takes 10ms to come back.
+    frameAt = (_seconds, track) =>
+      track === state.videoTrack
+        ? Promise.resolve(null)
+        : new Promise((resolve) => setTimeout(() => resolve(null), 10));
+    scrubTo(host, 500);
+    playButton(host).click();
+    // 1.6s in, where the loop has just asked for the second stretch's frame 18.
+    await vi.advanceTimersByTimeAsync(100);
+    frameRequests.length = 0;
+    // 0.3s in, the first stretch's tenth frame, which the scrub draws itself.
+    scrubTo(host, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 9, 12));
+    expect(progressLabel(host)).toBe("0.40s");
+  });
 });
