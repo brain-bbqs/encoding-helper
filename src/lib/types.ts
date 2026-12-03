@@ -203,6 +203,17 @@ export interface AbSegment {
    * SampledEncodeState), which are what the run measured.
    */
   videoSeconds: number;
+  /**
+   * How long each of that copy's frames lasts, which playback steps by and every draw finds a
+   * frame's start by: one over the rate counted off the copy's own packets, since that is the rate
+   * its frames start at. The source's rate need not be: ffmpeg writes an mp4 at a constant rate, the
+   * source's nominal one, whatever gaps the source's frames have, so a 30 fps recording that dropped
+   * every third frame averages 20 a second and still comes out at 30. Nor, exactly, need the rate a
+   * run asked for: one given in many decimals is written as the nearest fraction ffmpeg can make of
+   * it, and a step a hair short of the frames finds each a hair before its start, which is the frame
+   * before. Where the packets will not count, the run's rate is the next best guess, then the source's.
+   */
+  frameSeconds: number;
 }
 
 /** Mutable state of the Compare Quality sweep: what the next one will cover, and what the last one found. */

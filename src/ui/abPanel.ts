@@ -88,14 +88,20 @@ export async function loadEncodedIntoAB(
       }
       // Two lengths: the file's, which is its longest track's and is what a run measures its windows
       // by, and the video track's own, which is what there is to draw (see AbSegment.videoSeconds).
-      const [seconds, videoSeconds] = await Promise.all([
+      // And the rate its frames start at, counted off its own packets (see AbSegment.frameSeconds):
+      // stats that will not read are no reason to refuse the comparison, since the run's rate and
+      // the source's are guesses at it to fall back on.
+      const [seconds, videoSeconds, stats] = await Promise.all([
         encodedInput.computeDuration(),
         encodedTrack.computeDuration(),
+        encodedTrack.computePacketStats().catch(() => null),
       ]);
+      const rate = [stats?.averagePacketRate, settings.fps, vt.packetRate].find((r) => r != null && r > 0);
       segments.push({
         window: totals.windows[i] ?? { startSeconds: sampledEncode.startTime, seconds },
         sink: new mb.CanvasSink(encodedTrack, { poolSize: 2 }),
         videoSeconds,
+        frameSeconds: 1 / (rate ?? FALLBACK_FPS),
       });
     }
     // By Stop, or by a file load or Reset, after which the window and the state behind it are the
@@ -235,18 +241,18 @@ function locateInReel(relT: number): { index: number; offset: number } {
  * start so that it shows the instant the encoded frame stands for: from later in a frame of an encode
  * at a lower frame rate, it would show a source frame the encode dropped.
  */
-function frameInReel(relT: number, frameStep: number): { index: number; offset: number; start: number; next: number } {
+function frameInReel(relT: number): { index: number; offset: number; start: number; next: number } {
   const { index, offset } = locateInReel(relT);
-  const seconds = sampledEncode.abSegments[index].videoSeconds;
+  const { videoSeconds, frameSeconds } = sampledEncode.abSegments[index];
   // A billionth of a frame's leeway, since floating point can put a whole number of frames a hair
   // under itself, which would otherwise read as the frame before.
-  const frame = Math.floor(offset / frameStep + 1e-9);
-  const following = (frame + 1) * frameStep;
+  const frame = Math.floor(offset / frameSeconds + 1e-9);
+  const following = (frame + 1) * frameSeconds;
   return {
     index,
     offset,
-    start: frame * frameStep,
-    next: following < seconds - STRETCH_END_MARGIN ? following : seconds,
+    start: frame * frameSeconds,
+    next: following < videoSeconds - STRETCH_END_MARGIN ? following : videoSeconds,
   };
 }
 
@@ -513,21 +519,21 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   drawError.style.display = "none";
   host.append(drawError);
 
-  // Playback steps at the encode's frame rate, which is the source's unless the run set one of its
-  // own. When they differ, the encoded side is the one being judged, so each of its frames is shown
-  // once and the original is read at the same instants, passing over the source frames the encode
-  // dropped (or showing one twice where the encode repeated it). Paused draws are read the same way.
-  const frameStep = 1 / ([settings.fps, vt.packetRate].find((rate) => rate != null && rate > 0) ?? FALLBACK_FPS);
-
   // `relT` is a second of the reel, not of the source: it is turned into a stretch and the start of
   // the encoded frame it falls in there, and the original is read at that start from where that
   // stretch was cut. That is what keeps the two panes on the same content once the reel has run past
   // the first stretch. Scrubbing and the segment buttons draw through here as playback does, so a
   // paused frame is read at its start too and the two panes agree on it.
+  //
+  // The frames are the encode's, at its own rate (see AbSegment.frameSeconds), which is the
+  // source's unless the run set one of its own. When they differ, the encoded side is the one being
+  // judged, so each of its frames is shown once and the original is read at the same instants,
+  // passing over the source frames the encode dropped (or showing one twice where the encode
+  // repeated it).
   const drawAt = async (relT: number): Promise<void> => {
     if (!sampledEncode.originalSink) return;
     // Never out of range: nothing is drawn until a load has put at least one stretch in the window.
-    const { index, start } = frameInReel(relT, frameStep);
+    const { index, start } = frameInReel(relT);
     const segment = segments[index];
     const [originalFrame, encodedFrame] = await Promise.all([
       sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start),
@@ -633,8 +639,8 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
         // may not have as many of. Nothing has waited since the loop checked it is still the live
         // run, so here the two are still the same. The wake is noted before the draw too, so that a
         // scrub or a segment jump while the frame decodes clears it rather than being written over.
-        const { index, offset, next } = frameInReel(relT, frameStep);
-        wakeFor = next > offset ? reelStartOfSegment(index) + next : relT + frameStep;
+        const { index, offset, next } = frameInReel(relT);
+        wakeFor = next > offset ? reelStartOfSegment(index) + next : relT + segments[index].frameSeconds;
         // Timed from where the reel's clock started rather than from the reading above, which the
         // reel second may now be ahead of.
         const nextWall = baseWall + (wakeFor - baseT) * 1000;
@@ -664,8 +670,9 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
       return;
     }
     const at = scrubSeconds();
-    // Pressing Play with the playhead parked at the end starts the reel over.
-    rebase(at >= shownSeconds - frameStep ? 0 : at);
+    // Pressing Play with the playhead parked at the end, in the last frame of the last stretch or
+    // past it, starts the reel over.
+    rebase(at >= shownSeconds - segments[segments.length - 1].frameSeconds ? 0 : at);
     playing = true;
     playBtn.textContent = "Pause";
     void runPlayback(++playRun);

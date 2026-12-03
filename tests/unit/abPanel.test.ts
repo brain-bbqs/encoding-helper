@@ -19,6 +19,9 @@ let stretchSeconds = 1;
 /** How long the stub says every stretch's video track runs, when that is short of `stretchSeconds`:
  * audio copied alongside can run on past the last video frame. */
 let videoSeconds: number | null = null;
+/** The frame rate the stub's packet stats give every stretch's video track, as mediabunny measures
+ * one (its packets over the seconds they span); null stands in for stats that cannot be read. */
+let encodedRate: number | null = 30;
 /** Called as each stretch is opened, for a test to act while a load is part-way through. */
 let onOpen: (() => void) | null = null;
 
@@ -42,11 +45,19 @@ vi.mock("../../src/lib/mediabunny", () => {
     async getPrimaryVideoTrack(): Promise<{
       canDecode: () => Promise<boolean>;
       computeDuration: () => Promise<number>;
+      computePacketStats: () => Promise<{ packetCount: number; averagePacketRate: number; averageBitrate: number }>;
     } | null> {
       onOpen?.();
       const decodable = this.id !== undecodableInput;
       if (this.id === refuseInput) return null;
-      return { canDecode: async () => decodable, computeDuration: async () => videoSeconds ?? stretchSeconds };
+      return {
+        canDecode: async () => decodable,
+        computeDuration: async () => videoSeconds ?? stretchSeconds,
+        computePacketStats: async () => {
+          if (encodedRate === null) throw new Error("no packets to read");
+          return { packetCount: 30, averagePacketRate: encodedRate, averageBitrate: 0 };
+        },
+      };
     }
     async computeDuration(): Promise<number> {
       return stretchSeconds;
@@ -215,6 +226,8 @@ const MP4_TIMING = new Map<number, { timescale: number; frameTicks: number }>([
   [60, { timescale: 15360, frameTicks: 256 }],
   [30000 / 1001, { timescale: 30000, frameTicks: 1001 }],
   [60000 / 1001, { timescale: 60000, frameTicks: 1001 }],
+  // What ffmpeg made of -r 7.50215543098854, the nearest it could get with numbers under a million.
+  [938017 / 125033, { timescale: 938017, frameTicks: 125033 }],
 ]);
 
 /** mediabunny's own `roundIfAlmostInteger` (in its misc.js, which the package does not export),
@@ -298,6 +311,7 @@ beforeEach(() => {
   undecodableInput = -1;
   stretchSeconds = 1;
   videoSeconds = null;
+  encodedRate = 30;
   onOpen = null;
   frameAt = async () => null;
   frameRequests.length = 0;
@@ -908,10 +922,11 @@ describe("playback", () => {
     expect(frameRequests).toHaveLength(drawn);
   });
 
-  // A rate other than the fixture's 30, so a pace that ignored the track's own would show.
-  it("paces a 10 fps track a tenth of a second a frame", async () => {
+  // A rate other than the fixture's 30, so a pace that ignored the encode's own would show.
+  it("paces an encode at 10 fps a tenth of a second a frame", async () => {
+    encodedRate = 10;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, host, totalsFor(1));
+    await load(host);
     frameRequests.length = 0;
     playButton(host).click();
     await vi.advanceTimersByTimeAsync(250);
@@ -922,8 +937,9 @@ describe("playback", () => {
   // 0.9999999999999998), which had the loop ask for the frame it had just drawn over and over with
   // no wait. At 10 fps a frame is a whole number of milliseconds, which the fake timers keep to.
   it("steps one frame at a time from a playhead parked at half a second", async () => {
+    encodedRate = 10;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, host, totalsFor(1));
+    await load(host);
     scrubTo(host, 500);
     frameRequests.length = 0;
     const play = playButton(host);
@@ -964,8 +980,9 @@ describe("playback", () => {
     { at: "30 fps from 0.033s", rate: 30, seconds: 1, scrub: 33, first: 0, last: 12 },
   ])("asks for each frame once and in order at $at", async ({ rate, seconds, scrub, first, last }) => {
     stretchSeconds = seconds;
+    encodedRate = rate;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: rate }, host, totalsFor(1));
+    await load(host);
     scrubTo(host, scrub);
     frameRequests.length = 0;
     playButton(host).click();
@@ -1048,8 +1065,9 @@ describe("playback", () => {
   // end of the reel a hair short of where the stretches say it ends.
   it("goes from the reel's last frame to its first without repeating the last", async () => {
     stretchSeconds = 0.4;
+    encodedRate = 25;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, { ...VIDEO_TRACK, packetRate: 25 }, host, totalsFor(3));
+    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, VIDEO_TRACK, host, totalsFor(3));
     frameRequests.length = 0;
     const play = playButton(host);
     // Past the 33 frames this run asks for.
@@ -1070,8 +1088,9 @@ describe("playback", () => {
   // never.
   it("asks for each frame of every stretch once at 50 fps", async () => {
     stretchSeconds = 0.4;
+    encodedRate = 50;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, { ...VIDEO_TRACK, packetRate: 50 }, host, totalsFor(3));
+    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, VIDEO_TRACK, host, totalsFor(3));
     frameRequests.length = 0;
     const play = playButton(host);
     // Past the 63 frames this run asks for.
@@ -1117,6 +1136,7 @@ describe("playback", () => {
   // The encoded side is the one being judged, so it is stepped through a frame at a time at the rate
   // it was encoded at, and the original is read at the same instants.
   it("steps at the encode's own frame rate when the run changed it", async () => {
+    encodedRate = 15;
     const host = hostSection();
     await loadEncodedIntoAB(encodedStretches(1), { ...SETTINGS, fps: 15 }, VIDEO_TRACK, host, totalsFor(1));
     frameRequests.length = 0;
@@ -1125,6 +1145,69 @@ describe("playback", () => {
     expect(encodedFrames(15)).toEqual(framesOf(0, 0, 6));
     // Every other frame of the 30 fps source.
     expect(originalFrames(30)).toEqual([0, 2, 4, 6, 8, 10, 12]);
+  });
+
+  // ffmpeg writes an mp4 at a constant rate, its source's nominal one, whatever gaps the source's
+  // frames have: a 30 fps clip with every third frame dropped, whose packets average 20.08 a second,
+  // comes out at 30. Stepped at the source's average, playback skipped a third of the encode's frames
+  // and drew the rest off their starts.
+  it("steps at the rate the encode was written at rather than the source's average", async () => {
+    encodedRate = 30;
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      SETTINGS,
+      { ...VIDEO_TRACK, packetRate: 20.0836820083682 },
+      host,
+      totalsFor(1),
+    );
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 0, 12));
+  });
+
+  // The rate measured off the encode is the one its frames start by, even where the run asked for
+  // one: ffmpeg can only get a rate written in many decimals to the nearest fraction of numbers under
+  // a million, and a step a hair shorter than the encode's frames reads every frame after the first
+  // a hair before its start, which is the frame before.
+  it("steps at the encode's measured rate when ffmpeg could only approximate the run's", async () => {
+    const written = 938017 / 125033;
+    encodedRate = written;
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      { ...SETTINGS, fps: 7.50215543098854 },
+      VIDEO_TRACK,
+      host,
+      totalsFor(1),
+    );
+    frameRequests.length = 0;
+    playButton(host).click();
+    // Frame 5 starts at 0.6665s and frame 6 at 0.7998s.
+    await vi.advanceTimersByTimeAsync(700);
+    expect(encodedFrames(written)).toEqual(framesOf(0, 0, 5));
+  });
+
+  // Packet stats that cannot be read, or that count no packets, give no rate of the encode's own; the
+  // rate the run asked for is the next best guess at it, and the source's after that.
+  it.each([
+    { stats: "cannot be read", rate: null },
+    { stats: "count no packets", rate: 0 },
+  ])("steps at the run's rate, else the source's, when the encode's packet stats $stats", async ({ rate }) => {
+    encodedRate = rate;
+    const host = hostSection();
+    await loadEncodedIntoAB(encodedStretches(1), { ...SETTINGS, fps: 15 }, VIDEO_TRACK, host, totalsFor(1));
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(encodedFrames(15)).toEqual(framesOf(0, 0, 3));
+    const other = hostSection();
+    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, other, totalsFor(1));
+    frameRequests.length = 0;
+    playButton(other).click();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(encodedFrames(10)).toEqual(framesOf(0, 0, 2));
   });
 
   // The reel is every stretch end to end, played through and then back to the first, the way a
@@ -1337,10 +1420,12 @@ describe("the heading and labels", () => {
     expect(host.querySelectorAll(".pane-label")[1].textContent).toBe("Encoded (CRF 18, superfast)");
   });
 
-  // A track the probe could not size or time still gets a comparison: the panes start empty and
-  // playback paces itself at thirty frames a second.
+  // A track the probe could not size or time, encoded to one whose packets cannot be read either,
+  // still gets a comparison: the panes start empty and playback paces itself at thirty frames a
+  // second.
   it("copes with a track of unknown size and frame rate", async () => {
     vi.useFakeTimers();
+    encodedRate = null;
     const host = hostSection();
     const bare = { ...VIDEO_TRACK, packetRate: null, codedWidth: undefined, codedHeight: undefined };
     await loadEncodedIntoAB(encodedStretches(1), SETTINGS, bare, host, totalsFor(1));
@@ -1456,8 +1541,9 @@ describe("playback on a coarse clock", () => {
   // first reading is 0.6833328ms after Play's), and the wake came before the frame it was for.
   it("never wakes for a frame before the clock has reached it at 59.94 fps", async () => {
     const rate = 60000 / 1001;
+    encodedRate = rate;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: rate }, host, totalsFor(1));
+    await load(host);
     const playedAt = performance.now();
     let reads = 0;
     readClockThrough((now) => (reads++ === 0 ? now : now + 0.6833328));
