@@ -16,7 +16,7 @@ import { renderBitrateTimelineSection, renderInspectHead } from "../../src/ui/in
 import { showReencodeResult } from "../../src/ui/inBrowserEncode";
 import type { EngineBox } from "../../src/ui/formControls";
 import { renderSavingsDetail } from "../../src/ui/savingsPanel";
-import { renderGopStructure } from "../../src/ui/seekTab";
+import { MAX_GOP_BARS, renderGopStructure } from "../../src/ui/seekTab";
 import { capArguments } from "./helpers/arguments";
 import { gridRows } from "./helpers/grid";
 
@@ -98,6 +98,12 @@ function documentRows(el: HTMLElement, title: string): [string | null, string | 
   );
   if (!sec) throw new Error(`No "${title}" section in the document`);
   return gridRows(sec).map((row) => [row.label, row.value]);
+}
+
+/** The caption under the document's GOP histogram. */
+function gopHistogramCaption(el: HTMLElement): string | null {
+  const doc = new DOMParser().parseFromString(documentHtml(el), "text/html");
+  return doc.querySelector("figure:has(.hist) figcaption")?.textContent ?? null;
 }
 
 /** The frame's own 1px border, top and bottom, which its border-box height includes. */
@@ -1147,6 +1153,27 @@ describe("renderAnalysisTab", () => {
     expect(md).toContain("| Avg GOP | – |");
     expect(md).toContain("| Min / Max GOP | – |");
     expect(md).not.toContain("_Chart: GOP length per keyframe interval");
+  });
+
+  it("captions a histogram whose every bar is one GOP as one bar per keyframe interval", () => {
+    const el = panel();
+    loadClip();
+    state.gopLengths = Array.from({ length: MAX_GOP_BARS }, () => 30);
+    renderAnalysisTab(el);
+    expect(gopHistogramCaption(el)).toBe("GOP length per keyframe interval");
+    expect(markdown(el)).toContain("_Chart: GOP length per keyframe interval. See the HTML or PDF version._");
+  });
+
+  // The page says it in a line under the bars, the document in the caption it already has.
+  it("says in the histogram's caption how many GOPs a bar stands for once it covers more than one", () => {
+    const el = panel();
+    loadClip();
+    state.gopLengths = Array.from({ length: 5_000 }, () => 30);
+    renderAnalysisTab(el);
+    const caption =
+      "GOP length per keyframe interval. Each bar covers up to 84 consecutive GOPs and shows the longest.";
+    expect(gopHistogramCaption(el)).toBe(caption);
+    expect(markdown(el)).toContain(`_Chart: ${caption} See the HTML or PDF version._`);
   });
 
   // One list of rows for the GOP card and the document's section, with GOPs measured and without.
