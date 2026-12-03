@@ -651,21 +651,26 @@ describe("the panes", () => {
   // samplingLeadSeconds), and the original is read there too, whatever the rate. On a source whose
   // timestamps are exact that is the frame on screen at the start itself; on one whose timestamps
   // were rounded to the millisecond it is the frame that starts a hair late: frame 2 of 30 fps, at
-  // 67ms, was read at 1/15s as frame 1.
+  // 67ms, was read at 1/15s as frame 1. Encoded at eight times the source's rate or more, the lead
+  // is an eighth of an encoded frame, as the encode's own was.
   it.each([
-    { label: "50 fps", fps: 50, lead: 0.0025 },
-    { label: "an unknown rate", fps: null, lead: 0.004167 },
-  ])(
-    "reads the original an eighth of a source frame after the encoded frame's start ($label)",
-    async ({ fps, lead }) => {
-      state.fps = fps;
-      const host = hostSection();
-      await loadSampled(host, 3);
-      frameRequests.length = 0;
-      scrubTo(host, 500);
-      expect(requestedSeconds()).toEqual({ original: [4.5 + lead], encoded: [0.5] });
-    },
-  );
+    { label: "50 fps", fps: 50, typed: null, lead: 0.0025 },
+    { label: "an unknown rate", fps: null, typed: null, lead: 0.004167 },
+    { label: "30 fps encoded at 240", fps: 30, typed: 240, lead: 0.000521 },
+    { label: "3 fps encoded at 30", fps: 3, typed: 30, lead: 0.004167 },
+  ])("reads the original the encode's lead after the encoded frame's start ($label)", async ({ fps, typed, lead }) => {
+    state.fps = fps;
+    encodedRate = typed ?? encodedRate;
+    const host = hostSection();
+    const windows = [0, 4, 8].map((startSeconds) => ({ startSeconds, seconds: stretchSeconds }));
+    await loadEncodedIntoAB(encodedStretches(3), { ...SETTINGS, fps: typed }, VIDEO_TRACK, host, {
+      bytes: 4096,
+      windows,
+    });
+    frameRequests.length = 0;
+    scrubTo(host, 500);
+    expect(requestedSeconds()).toEqual({ original: [4.5 + lead], encoded: [0.5] });
+  });
 
   // A sink asked for the very end of its stretch has no frame to give, so the reel's last
   // thousandth stops a hair short of it, in the last stretch's last frame, which both sides are read

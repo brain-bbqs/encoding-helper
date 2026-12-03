@@ -82,7 +82,8 @@ export function describeScale(scale: number, info?: { width: number; height: num
 /**
  * How far after an instant a frame is taken from: where a typed rate takes the source frame each of
  * its output frames shows (see typedRateFilters), and where the A/B window reads the original. An
- * eighth of a source frame, to the microsecond.
+ * eighth of a frame of the source, or of the typed rate (`typedFps`, null for none) where that is
+ * the faster, to the microsecond.
  *
  * Taken at the instant itself, a source frame that starts on it counts only if its timestamp is not
  * a hair late, and real ones often are: rounded to the millisecond, as a remux out of Matroska
@@ -91,9 +92,14 @@ export function describeScale(scale: number, info?: { width: number; height: num
  * A/B window paired frames of an encode at the source's own rate with the frame before. An eighth
  * of a frame clears that, and stays short of the quarter and the sixth of a frame by which 30 fps
  * taken to 24, or 25 taken to 30, puts an output instant ahead of the next source frame.
+ *
+ * It also stays under one output frame. A whole one or more, as an eighth of a source frame is at
+ * eight times the source's rate, moves the first source frame before zero, and the encode starts
+ * that many frames later than the A/B window pairs them: a 30 fps source typed 240 showed the
+ * source frame before the one paired with it in 59 of 480 frames.
  */
-export function samplingLeadSeconds(sourceFps: number | null): number {
-  return Number((1 / (8 * (sourceFps || FALLBACK_FPS))).toFixed(6));
+export function samplingLeadSeconds(sourceFps: number | null, typedFps: number | null): number {
+  return Number((1 / (8 * Math.max(sourceFps || FALLBACK_FPS, typedFps || 0))).toFixed(6));
 }
 
 /**
@@ -117,7 +123,7 @@ export function samplingLeadSeconds(sourceFps: number | null): number {
  */
 function typedRateFilters(rate: number, sourceFps: number | null, fromZero: boolean): string[] {
   const start = fromZero ? "-STARTPTS" : "";
-  return ["settb=AVTB", `setpts=PTS${start}-${samplingLeadSeconds(sourceFps)}/TB`, `fps=${rate}:round=up`];
+  return ["settb=AVTB", `setpts=PTS${start}-${samplingLeadSeconds(sourceFps, rate)}/TB`, `fps=${rate}:round=up`];
 }
 
 export function computeGop(cliState: CliState, fps: number): number {

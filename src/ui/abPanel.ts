@@ -520,12 +520,13 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   drawError.style.display = "none";
   host.append(drawError);
 
-  // How far after an encoded frame's start the original is read: an eighth of a source frame, which is
-  // where an encode at a typed rate takes each frame from (see samplingLeadSeconds). At the source's
-  // own rate it finds the same frame on a source whose timestamps are exact, and on one whose
-  // timestamps were rounded to the millisecond, the frame that starts a hair after the encoded one's
-  // start, which is the frame encoded there. Read off the file the run encoded, as its encodes were.
-  const lead = samplingLeadSeconds(state.fps);
+  // How far after an encoded frame's start the original is read: an eighth of a source frame, or of
+  // an encoded one at a typed rate above the source's, which is where an encode at a typed rate takes
+  // each frame from (see samplingLeadSeconds). At the source's own rate it finds the same frame on a
+  // source whose timestamps are exact, and on one whose timestamps were rounded to the millisecond,
+  // the frame that starts a hair after the encoded one's start, which is the frame encoded there.
+  // Read off the file the run encoded, and the rate it encoded at, as its encodes were.
+  const lead = samplingLeadSeconds(state.fps, settings.fps);
 
   // `relT` is a second of the reel, not of the source: it is turned into a stretch and the start of
   // the encoded frame it falls in there, and the original is read at that start, plus the lead, from

@@ -40,7 +40,19 @@ describe("samplingLeadSeconds", () => {
     { label: "29.97 fps", fps: 30000 / 1001, lead: 0.004171 },
     { label: "an unknown rate, taken as 30 fps", fps: null, lead: 0.004167 },
   ])("is an eighth of a frame of $label", ({ fps, lead }) => {
-    expect(samplingLeadSeconds(fps)).toBe(lead);
+    expect(samplingLeadSeconds(fps, null)).toBe(lead);
+  });
+
+  // A lead of a whole typed frame or more moves the first source frame before zero, and the encode
+  // then starts a frame or more later than the A/B pairs it: a 30 fps source typed 240, at a lead of
+  // an eighth of its own frame, paired 59 of 480 frames with the source frame after the one shown.
+  it.each([
+    { label: "30 fps typed 24, the source's", fps: 30, typed: 24, lead: 0.004167 },
+    { label: "30 fps typed 240, the typed one's", fps: 30, typed: 240, lead: 0.000521 },
+    { label: "3 fps typed 30, the typed one's", fps: 3, typed: 30, lead: 0.004167 },
+    { label: "an unknown rate typed 240, the typed one's", fps: null, typed: 240, lead: 0.000521 },
+  ])("is an eighth of a frame of the faster of the source's rate and a typed one: $label", ({ fps, typed, lead }) => {
+    expect(samplingLeadSeconds(fps, typed)).toBe(lead);
   });
 });
 
@@ -140,6 +152,13 @@ describe("buildFfmpegArgs", () => {
     expect(at50[at50.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.0025/TB,fps=25:round=up");
     const unknown = buildFfmpegArgs(baseCli({ fps: 25, pad: false }), { ...info, fps: null });
     expect(unknown[unknown.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.004167/TB,fps=25:round=up");
+  });
+
+  // An eighth of a 30 fps frame is a whole frame at 240, which put the first source frame at -1/240s
+  // and the encode a frame behind where the A/B reads the original.
+  it("keeps the lead under one output frame at a typed rate eight times the source's", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 240, pad: false }), info);
+    expect(args[args.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.000521/TB,fps=240:round=up");
   });
 
   it("passes a fractional rate to the filter as it was given", () => {
