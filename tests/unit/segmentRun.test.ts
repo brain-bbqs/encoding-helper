@@ -29,6 +29,7 @@ import {
   type RunUi,
 } from "../../src/ui/segmentRun";
 import { deferred } from "./helpers/async";
+import { afterInput } from "./helpers/ffmpegArgs";
 import type { FakeCoreControl } from "./helpers/fakeCore";
 
 /** What the faked cores were asked to do, what they wrote and deleted, and what a test wants the
@@ -91,12 +92,6 @@ function controls(): RunUi {
   const { nodes, ui } = runControls(() => "Run Matrix");
   document.body.append(...nodes);
   return ui;
-}
-
-/** What comes after `-i` in an encode's arguments: the input, and the trim when there is one. */
-function afterInput(args: string[], count: number): string[] {
-  const at = args.indexOf("-i");
-  return args.slice(at, at + count);
 }
 
 /** The run each case encodes under, holding the encoder the way a tab's run does. */

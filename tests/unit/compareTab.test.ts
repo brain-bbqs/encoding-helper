@@ -24,6 +24,7 @@ import { cli, currentVideoInfo, resetState, sampledEncode, state } from "../../s
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
 import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
+import { afterInput } from "./helpers/ffmpegArgs";
 import type { FakeCoreControl } from "./helpers/fakeCore";
 
 /** What the faked cores were asked to do, and what a test wants an encode, a load, a write or a
@@ -1195,14 +1196,7 @@ describe("running the sweep", () => {
     expect(cuts()).toEqual([]);
     expect(encodes().length).toBeGreaterThan(0);
     for (const args of encodes()) {
-      expect(args.slice(args.indexOf("-i"), args.indexOf("-i") + 6)).toEqual([
-        "-i",
-        "et_in.mp4",
-        "-ss",
-        "0",
-        "-t",
-        "2",
-      ]);
+      expect(afterInput(args, 6)).toEqual(["-i", "et_in.mp4", "-ss", "0", "-t", "2"]);
       expect(args[args.indexOf("-vf") + 1]).toBe(
         "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
       );
