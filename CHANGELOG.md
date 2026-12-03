@@ -4,7 +4,7 @@
 
 #### 🐛 Bug Fix
 
-- Encodes at a changed frame rate now show the right source frames, and Side-by-Side samples no longer fall an extra frame behind the original pane ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Encodes at a changed frame rate now show the right source frames, and Side-by-Side samples no longer fall an extra frame behind the original pane ([#104](https://github.com/brain-bbqs/encoding-helper/pull/104))
 
 ## 1.5.27
 
