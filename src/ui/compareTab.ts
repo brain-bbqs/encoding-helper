@@ -59,6 +59,7 @@ import { fieldHead, finishFill, logLine } from "./formControls";
 import { renderMatrixSummary, renderMatrixTable } from "./matrixPanel";
 import {
   acquireWorkers,
+  canCutSnippets,
   dropWholeFileInput,
   encodeWindows,
   endRunUi,
@@ -409,11 +410,14 @@ async function fileChecksum(): Promise<string | null> {
   }
 }
 
-/** What one square is remembered under: this file, this command, these stretches. */
+/** What one square is remembered under: this file, this command, these stretches. The command is
+ * the one its stretches are encoded with, which moves the video of a stretch cut out beforehand back
+ * to zero (see canCutSnippets), so a square measured without that is not read back for it. */
 function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
   const info = currentVideoInfo();
   if (!info) return null;
-  return measurementKey(checksum, buildFfmpegArgs(squareCli(cell), info), matrixWindows());
+  const args = buildFfmpegArgs(squareCli(cell), info, undefined, undefined, { startVideoAtZero: canCutSnippets() });
+  return measurementKey(checksum, args, matrixWindows());
 }
 
 /**

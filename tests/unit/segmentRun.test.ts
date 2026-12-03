@@ -658,6 +658,46 @@ describe("encodeWindows", () => {
     expect(afterInput(core.execs[2], 3)).toEqual(["-i", inputs.names[0], "-c:v"]);
   });
 
+  // The copy cut leaves a stretch's video starting a little after its audio (20ms on a 29.97 fps
+  // file cut at 17.017s), and an encode at a constant rate filled that gap by repeating the first
+  // frame, so every frame after it showed the source frame before the one the A/B window pairs it
+  // with. Moved back to zero first, the video starts where the window says the stretch does, and a
+  // typed rate is counted from there.
+  it.each([
+    { fps: null, chain: "setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+    { fps: 15, chain: "setpts=PTS-STARTPTS,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+  ])("starts each cut stretch's video at zero, first in its one -vf (fps $fps)", async ({ fps, chain }) => {
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    await encodeWindows(run, { ...cli, fps }, cutInputs(WINDOWS), workers, ui, () => {});
+    expect(core.execs).toHaveLength(2);
+    for (const args of core.execs) {
+      expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+      expect(args[args.indexOf("-vf") + 1]).toBe(chain);
+    }
+  });
+
+  // Trimmed out of the whole video, a stretch keeps the source's own timestamps, which the trim
+  // itself rebases.
+  it("leaves the whole video's timestamps alone when it trims a stretch out of it", async () => {
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    const data = new Uint8Array(8);
+    const inputs: RunInputs = {
+      windows: WINDOWS,
+      names: ["et_in.mp4", "et_in.mp4"],
+      data: [data, data],
+      preCut: false,
+      wholeFileOn: workers,
+    };
+    await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
+    expect(core.execs).toHaveLength(2);
+    for (const args of core.execs) {
+      expect(args[args.indexOf("-vf") + 1]).toBe("fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
+      expect(args.join(" ")).not.toContain("setpts");
+    }
+  });
+
   // Trimmed after -i so the cut is frame-accurate: the two sides of the A/B window need to show the
   // same content, not merely start close to it.
   it("trims the whole video itself when the stretches could not be cut out beforehand", async () => {

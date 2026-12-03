@@ -80,8 +80,8 @@ export function describeScale(scale: number, info?: { width: number; height: num
 }
 
 /**
- * The filter that takes the video to a typed frame rate, first in the chain so that a frame it drops
- * is never scaled.
+ * The filter that takes the video to a typed frame rate, ahead of the scale or pad so that a frame it
+ * drops is never scaled.
  *
  * Output frame k stands for the instant k/rate, and the frame to show there is the one on screen at
  * that instant: the latest source frame that started at or before it, which is also the one the A/B
@@ -112,7 +112,34 @@ export function encodedFileName(sourceFormat: string | null | undefined, base = 
   return `${base}-${sourceFormat === "MP4" ? "reencoded" : "transcoded"}.mp4`;
 }
 
-export function buildFfmpegArgs(cliState: CliState, info: VideoInfo, inName?: string, outName?: string): string[] {
+/** What a command is for, where that changes it beyond the settings. */
+export interface FfmpegArgsOptions {
+  /**
+   * The input is a stretch copy-cut out of the source (see segmentRun's cutSnippets), whose video
+   * can start a little after zero: the cut keeps each stream from its own packet at or before the
+   * stretch's start, the audio's begins earlier than the keyframe the video is cut at (20ms earlier on
+   * a 29.97 fps file cut at 17.017s), and the cut is rebased on the earlier of the two. Encoded at a
+   * constant rate as it is, that gap is filled by repeating the first frame, which puts every later
+   * frame one behind the source frame the A/B window pairs it with; and a typed rate's frames are
+   * counted from zero rather than from the first frame. `setpts=PTS-STARTPTS`, ahead of everything
+   * else in the chain, moves the video back to start at zero, where the stretch is said to start. The
+   * audio keeps its timestamps, so it starts that much before the video: the A/B window draws video
+   * alone, and the size is taken over the encode's whole length.
+   *
+   * Only for the sampled encodes of cut stretches. The command shown and the whole-file encode run on
+   * the source itself, whose timestamps are its own, and a stretch trimmed out of the whole video has
+   * the trim rebase it.
+   */
+  startVideoAtZero?: boolean;
+}
+
+export function buildFfmpegArgs(
+  cliState: CliState,
+  info: VideoInfo,
+  inName?: string,
+  outName?: string,
+  options: FfmpegArgsOptions = {},
+): string[] {
   const fps = cliState.fps || info.fps || FALLBACK_FPS;
   const gop = computeGop(cliState, fps);
   const crf = effectiveCrf(cliState);
@@ -139,6 +166,7 @@ export function buildFfmpegArgs(cliState: CliState, info: VideoInfo, inName?: st
   // it. The pad is only reached at full resolution, since scale's `-2` already lands on even
   // dimensions and padding an already-even frame is a no-op that only makes the command longer.
   const filters: string[] = [];
+  if (options.startVideoAtZero) filters.push("setpts=PTS-STARTPTS");
   if (cliState.fps) filters.push(fpsFilter(cliState.fps));
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");

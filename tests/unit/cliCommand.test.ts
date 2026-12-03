@@ -140,6 +140,30 @@ describe("buildFfmpegArgs", () => {
     expect(args[args.indexOf("-vf") + 1]).toBe(`fps=25:round=up,${rest}`);
   });
 
+  // A stretch copy-cut out of the source can have its video start after zero; the sampled encodes
+  // of one move it back first, so the rate is counted from the stretch's first frame.
+  it("starts the video at zero ahead of every other filter when asked to", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 25, scale: 0.5 }), info, "snip.mp4", "out.mp4", {
+      startVideoAtZero: true,
+    });
+    expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+    expect(args[args.indexOf("-vf") + 1]).toBe(
+      "setpts=PTS-STARTPTS,fps=25:round=up,scale=trunc(iw*0.5/2)*2:-2:flags=lanczos",
+    );
+  });
+
+  it("starts the video at zero even when nothing else filters it", () => {
+    const args = buildFfmpegArgs(baseCli({ pad: false }), info, "snip.mp4", "out.mp4", { startVideoAtZero: true });
+    expect(args[args.indexOf("-vf") + 1]).toBe("setpts=PTS-STARTPTS");
+  });
+
+  // The command shown and the whole-file encode run on the source itself, whose timestamps are its own.
+  it.each([{}, { startVideoAtZero: false }])("leaves the video's timestamps alone otherwise (%o)", (options) => {
+    const args = buildFfmpegArgs(baseCli({ fps: 25 }), info, "in.mp4", "out.mp4", options);
+    expect(args[args.indexOf("-vf") + 1]).toBe("fps=25:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
+    expect(buildFfmpegArgs(baseCli({ fps: 25 }), info).join(" ")).not.toContain("setpts");
+  });
+
   // The encoder sees frames at the typed rate, so the keyframe interval is counted in those.
   it("sizes the GOP for the typed rate", () => {
     const args = buildFfmpegArgs(baseCli({ fps: 24, keyframeInterval: 2 }), info);
