@@ -386,6 +386,8 @@ describe("the command builder's fields", () => {
     expect(cli.fps).toBe(15);
     expect(command(panel)).toContain("fps=15:round=up");
     expect(command(panel)).not.toContain("-r ");
+    // The command a user copies runs on their whole file, whose video starts where it starts.
+    expect(command(panel)).not.toContain("STARTPTS");
     // The GOP follows the rate the output will have, not the source's.
     expect(command(panel)).toContain("-g 15");
 
