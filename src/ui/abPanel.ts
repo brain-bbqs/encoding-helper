@@ -494,7 +494,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
       syncEncLabel();
       // Redraw where the playhead already is, so the switch shows on the frame being looked at
       // rather than only on the next one.
-      drawFrom(scrubSeconds());
+      drawFrom(shownAt);
     });
     const viewWrap = h("div", "compare-view");
     viewWrap.append(h("span", "compare-view-label", "Downscaled view"), viewSelect, infoIcon(UPSCALE_VIEW_INFO));
@@ -560,9 +560,15 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     });
   };
 
+  // The second of the reel the readouts were last put on, which is the one on screen: what Play
+  // starts from, the segment buttons step from and a switch of view redraws. Kept rather than read
+  // back off the slider, which a browser keeps on its step, a whole thousandth of the reel: 1s into
+  // a reel of three 1s stretches, where the second starts, reads back as 0.999s, in the first.
+  let shownAt = 0;
   /** Puts every readout on the same second of the reel: the slider (unless it is the thing being
    * dragged), the time beside it, and the band under it that the second falls in. */
   const showTime = (relT: number, moveScrub = true): void => {
+    shownAt = relT;
     if (moveScrub) scrub.value = String((relT / shownSeconds) * 1000);
     scrubLabel.textContent = relT.toFixed(2) + "s";
     const { index } = locateInReel(relT);
@@ -662,17 +668,14 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
       if (run === playRun) stopPlayback();
     }
   };
-  /** Where the slider stands, as a second of the reel. */
-  const scrubSeconds = (): number => (parseFloat(scrub.value) / 1000) * shownSeconds;
   playBtn.addEventListener("click", () => {
     if (playing) {
       stopPlayback();
       return;
     }
-    const at = scrubSeconds();
     // Pressing Play with the playhead parked at the end, or within a frame of it, starts the reel
     // over.
-    rebase(at >= shownSeconds - segments[segments.length - 1].frameSeconds ? 0 : at);
+    rebase(shownAt >= shownSeconds - segments[segments.length - 1].frameSeconds ? 0 : shownAt);
     playing = true;
     playBtn.textContent = "Pause";
     void runPlayback(++playRun);
@@ -687,12 +690,13 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     showTime(at);
     drawFrom(at);
   };
-  const currentSegment = (): number => locateInReel(scrubSeconds()).index;
+  const currentSegment = (): number => locateInReel(shownAt).index;
   prevSegBtn.addEventListener("click", () => jumpToSegment(currentSegment() - 1));
   nextSegBtn.addEventListener("click", () => jumpToSegment(currentSegment() + 1));
 
   scrub.addEventListener("input", () => {
-    const relT = scrubSeconds();
+    // Where the slider was put, as a second of the reel.
+    const relT = (parseFloat(scrub.value) / 1000) * shownSeconds;
     // Everything but the slider, which is the thing being dragged.
     showTime(relT, false);
     // Scrubbing mid-playback moves the playhead instead of fighting the loop for the slider.

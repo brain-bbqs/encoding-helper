@@ -200,6 +200,29 @@ function scrubTo(host: HTMLDivElement, value: number): void {
   scrub.dispatchEvent(new Event("input"));
 }
 
+/**
+ * Has every range input keep its value on its step, as a browser does: Chromium reads a 0 to 1000
+ * slider with the default step of 1, set to 333.333, back as 333. jsdom keeps whatever it is given.
+ */
+function roundRangesToStep(): void {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  vi.spyOn(HTMLInputElement.prototype, "value", "set").mockImplementation(function (
+    this: HTMLInputElement,
+    value: string,
+  ) {
+    if (this.type !== "range" || this.step === "any") return set.call(this, value);
+    const min = Number(this.min || 0);
+    const step = Number(this.step || 1);
+    set.call(this, String(min + Math.round((Number(value) - min) / step) * step));
+  });
+}
+
+/** The buttons that step back and forward a stretch. */
+function segmentButtons(host: HTMLDivElement): [HTMLButtonElement, HTMLButtonElement] {
+  const [prev, next] = host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button");
+  return [prev, next];
+}
+
 /** The frames asked of the original's sink and of the stretches' sinks, as seconds into each. */
 function requestedSeconds(): { original: number[]; encoded: number[] } {
   return {
@@ -478,7 +501,7 @@ describe("loadEncodedIntoAB", () => {
   it("lights the band the playhead is in and steps between them, wrapping either way", async () => {
     const host = hostSection();
     await loadSampled(host, 3);
-    const [prev, next] = Array.from(host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button"));
+    const [prev, next] = segmentButtons(host);
     expect(prev.getAttribute("aria-label")).toBe("Jump to the previous sampled segment");
     expect(next.getAttribute("aria-label")).toBe("Jump to the next sampled segment");
     expect(currentBand(host)).toBe(0);
@@ -490,6 +513,25 @@ describe("loadEncodedIntoAB", () => {
     expect(currentBand(host)).toBe(0);
     prev.click();
     expect(currentBand(host)).toBe(2);
+  });
+
+  // The second stretch of three starts 333.33 thousandths along the bar, which the slider keeps as
+  // 333, in the first. Read back off the slider, Next from there went to the second again, and Prev
+  // went round to the third.
+  it("steps from the stretch on screen when the slider keeps to whole thousandths", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    await loadSampled(host, 3);
+    const [prev, next] = segmentButtons(host);
+    const lit: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      next.click();
+      lit.push(currentBand(host));
+    }
+    expect(lit).toEqual([1, 2, 0]);
+    next.click();
+    prev.click();
+    expect(currentBand(host)).toBe(0);
   });
 
   it("scrubs across the whole reel rather than one stretch of it", async () => {
@@ -782,6 +824,22 @@ describe("a downscaled encode", () => {
     const again = hostSection();
     await loadEncodedIntoAB(encodedStretches(1), DOWNSCALED, VIDEO_TRACK, again, totalsFor(1));
     expect(again.querySelector<HTMLSelectElement>("#etUpscaleView")!.value).toBe("smooth");
+  });
+
+  // Not the frame the slider reads back as, which a browser keeps to a whole thousandth of the reel:
+  // at the second of three stretches, that is a frame of the first.
+  it("redraws the frame a segment button jumped to when the view is switched", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    const windows = [0, 4, 8].map((startSeconds) => ({ startSeconds, seconds: 1 }));
+    await loadEncodedIntoAB(encodedStretches(3), DOWNSCALED, VIDEO_TRACK, host, { bytes: 4096, windows });
+    segmentButtons(host)[1].click();
+    frameRequests.length = 0;
+    const select = host.querySelector<HTMLSelectElement>("#etUpscaleView")!;
+    select.value = "smooth";
+    select.dispatchEvent(new Event("change"));
+    expect(encodedFrames(30)).toEqual([[1, 0]]);
+    expect(requestedSeconds().original).toEqual([4]);
   });
 });
 
@@ -1277,12 +1335,36 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(play.textContent).toBe("Pause");
     expect(progressLabel(host)).toBe("1.60s");
-    const next = host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button")[1];
+    const next = segmentButtons(host)[1];
     next.click();
     expect(progressLabel(host)).toBe("2.00s");
     await vi.advanceTimersByTimeAsync(100);
     expect(progressLabel(host)).toBe("2.10s");
     expect(currentBand(host)).toBe(2);
+  });
+
+  // Play starts from the second on screen rather than the one the slider reads back as, which a
+  // browser keeps to a whole thousandth of the reel: from a segment jump to the second of three
+  // stretches, that was the first one's last frame, and from a pause, often the frame before.
+  it("plays from the frame on screen when the slider keeps to whole thousandths", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    await loadSampled(host, 3);
+    segmentButtons(host)[1].click();
+    frameRequests.length = 0;
+    const play = playButton(host);
+    play.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[1, 0]]);
+    // Paused on the second stretch's frame 19, from 1.6333s in: 544.4 thousandths along, which the
+    // slider keeps as 544, in frame 18.
+    await vi.advanceTimersByTimeAsync(634);
+    play.click();
+    expect(encodedFrames(30).at(-1)).toEqual([1, 19]);
+    frameRequests.length = 0;
+    play.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[1, 19]]);
   });
 
   // A frame that will not decode ends playback rather than leaving the button stuck on Pause, and
