@@ -213,6 +213,38 @@ function locateInReel(relT: number): { index: number; offset: number } {
   return { index: 0, offset: 0 };
 }
 
+/**
+ * The frame a second of the reel shows: which stretch it is in, how far into that stretch the second
+ * is (`offset`), where in the stretch the encoded frame it falls in starts (`start`), and where the
+ * next thing to show does (`next`): the following frame's start, or the stretch's end when that frame
+ * would start inside the end margin, which is never drawn.
+ *
+ * Both panes are read at the frame's start rather than at the second itself. mediabunny hands back
+ * the last frame starting at or before the time it is asked for, rounding a time onto a frame's start
+ * only within ten ulps, and a second taken apart into a stretch and an offset (the slider scaled to
+ * the reel, or the clock less the stretches before it) can come out further short of a start than
+ * that: asked for as it was, the encoded side got the frame before, and the original, read at the
+ * same offset from elsewhere in the source where the rounding came out the other way, could be a
+ * frame ahead of it. A whole number of frames multiplied out comes within an ulp or two of the
+ * timestamp the muxer wrote, which mediabunny does round onto it. The original is read at the same
+ * start so that it shows the instant the encoded frame stands for: from later in a frame of an encode
+ * at a lower frame rate, it would show a source frame the encode dropped.
+ */
+function frameInReel(relT: number, frameStep: number): { index: number; offset: number; start: number; next: number } {
+  const { index, offset } = locateInReel(relT);
+  const { seconds } = sampledEncode.abSegments[index];
+  // A billionth of a frame's leeway, since floating point can put a whole number of frames a hair
+  // under itself, which would otherwise read as the frame before.
+  const frame = Math.floor(offset / frameStep + 1e-9);
+  const following = (frame + 1) * frameStep;
+  return {
+    index,
+    offset,
+    start: frame * frameStep,
+    next: following < seconds - STRETCH_END_MARGIN ? following : seconds,
+  };
+}
+
 /** The second of the reel a sampled stretch starts at, which is what the segment buttons jump to. */
 function reelStartOfSegment(index: number): number {
   return sampledEncode.abSegments.slice(0, index).reduce((sum, seg) => sum + seg.seconds, 0);
@@ -476,17 +508,25 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   drawError.style.display = "none";
   host.append(drawError);
 
-  // `relT` is a second of the reel, not of the source: it is turned into a stretch and an offset
-  // into it, and the original is read at that offset from where that stretch was cut. That is what
-  // keeps the two panes on the same content once the reel has run past the first stretch.
+  // Playback steps at the encode's frame rate, which is the source's unless the run set one of its
+  // own. When they differ, the encoded side is the one being judged, so each of its frames is shown
+  // once and the original is read at the same instants, passing over the source frames the encode
+  // dropped (or showing one twice where the encode repeated it). Paused draws are read the same way.
+  const frameStep = 1 / ([settings.fps, vt.packetRate].find((rate) => rate != null && rate > 0) ?? FALLBACK_FPS);
+
+  // `relT` is a second of the reel, not of the source: it is turned into a stretch and the start of
+  // the encoded frame it falls in there, and the original is read at that start from where that
+  // stretch was cut. That is what keeps the two panes on the same content once the reel has run past
+  // the first stretch. Scrubbing and the segment buttons draw through here as playback does, so a
+  // paused frame is read at its start too and the two panes agree on it.
   const drawAt = async (relT: number): Promise<void> => {
     if (!sampledEncode.originalSink) return;
     // Never out of range: nothing is drawn until a load has put at least one stretch in the window.
-    const { index, offset } = locateInReel(relT);
+    const { index, start } = frameInReel(relT, frameStep);
     const segment = segments[index];
     const [originalFrame, encodedFrame] = await Promise.all([
-      sampledEncode.originalSink.getCanvas(segment.window.startSeconds + offset),
-      segment.sink.getCanvas(offset),
+      sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start),
+      segment.sink.getCanvas(start),
     ]);
     drawFrame(origCanvas, originalFrame);
     drawFrame(encCanvas, encodedFrame, downscaled ? { width: srcWidth, height: srcHeight } : null);
@@ -527,12 +567,6 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   // Playback decodes both panes per frame, so it is paced off the wall clock and asks for whichever
   // frame the elapsed time lands on: when decoding cannot keep up it drops frames rather than
   // drifting into slow motion, keeping the two sides on the same timeline.
-  //
-  // It steps at the encode's frame rate, which is the source's unless the run set one of its own.
-  // When they differ, the encoded side is the one being judged, so each of its frames is shown once
-  // and the original is read at the same instants, passing over the source frames the encode
-  // dropped (or showing one twice where the encode repeated it).
-  const frameStep = 1 / ([settings.fps, vt.packetRate].find((rate) => rate != null && rate > 0) ?? FALLBACK_FPS);
   let playing = false;
   let baseT = 0;
   let baseWall = 0;
@@ -551,8 +585,10 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   const runPlayback = async (run: number): Promise<void> => {
     try {
       // Also ends once the section has left the page, as it does when another file loads: its Pause
-      // button goes with it, leaving nothing on screen to stop a loop decoding into unseen panes.
-      while (playing && run === playRun && host.isConnected) {
+      // button goes with it, leaving nothing on screen to stop a loop decoding into unseen panes. A
+      // file load or Reset lets go of the stretches before that, leaving the window empty, and a wake
+      // in between has no frame to work out.
+      while (playing && run === playRun && host.isConnected && sampledEncode.abSegments === segments) {
         let now = performance.now();
         let relT = baseT + (now - baseWall) / 1000;
         // The reel is every sampled stretch end to end, so this runs through all of them and then
@@ -564,23 +600,18 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
           now = baseWall;
         }
         showTime(relT);
-        // Wakes where the stretch on screen starts its next frame. Its frames are a frame apart from
-        // its own offset 0, so that is where they change; timed from anywhere else, a wake can sit
-        // just short of a frame's end, where rounding the timer up to whole milliseconds carries some
-        // wakes into the frame after and not others, skipping one frame and asking for the next
-        // twice. Nudged by a billionth of a frame before rounding down, since floating point can put
-        // a whole number of frames a hair under itself.
+        // Wakes where the stretch on screen starts its next frame (see `frameInReel`). Its frames are
+        // a frame apart from its own offset 0, so that is where they change; timed from anywhere
+        // else, a wake can sit just short of a frame's end, where rounding the timer up to whole
+        // milliseconds carries some wakes into the frame after and not others, skipping one frame
+        // and asking for the next twice.
         //
         // Worked out before the draw rather than after it: a comparison loaded while the draw is
-        // waiting on a frame swaps the stretches `locateInReel` reads for ones this loop's `segments`
+        // waiting on a frame swaps the stretches `frameInReel` reads for ones this loop's `segments`
         // may not have as many of. Nothing has waited since the loop checked it is still the live
         // run, so here the two are still the same.
-        const { index, offset } = locateInReel(relT);
-        const { seconds } = segments[index];
-        const nextFrame = (Math.floor(offset / frameStep + 1e-9) + 1) * frameStep;
-        // Nothing past the end margin is drawn, so a frame starting inside it is never shown: the
-        // next change is then the stretch's end, where the next one's first frame starts.
-        const untilNext = (nextFrame < seconds - STRETCH_END_MARGIN ? nextFrame : seconds) - offset;
+        const { offset, next } = frameInReel(relT, frameStep);
+        const untilNext = next - offset;
         await drawAt(relT);
         // A stretch with no length has no next frame to wait for, and not waiting would spin.
         const nextWall = now + (untilNext > 0 ? untilNext : frameStep) * 1000;

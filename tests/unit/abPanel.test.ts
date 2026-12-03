@@ -558,13 +558,29 @@ describe("the panes", () => {
   });
 
   // A sink asked for the very end of its stretch has no frame to give, so the reel's last
-  // thousandth stops a hair short of it.
+  // thousandth stops a hair short of it, in the last stretch's last frame, which both sides are read
+  // at the start of.
   it("stops a hair short of the end of the last stretch", async () => {
     const host = hostSection();
     await loadSampled(host, 2);
     frameRequests.length = 0;
     scrubTo(host, 1000);
-    expect(requestedSeconds()).toEqual({ original: [4.999], encoded: [0.999] });
+    expect(encodedFrames(30)).toEqual([[1, 29]]);
+    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30], encoded: [29 / 30] });
+  });
+
+  // 700 thousandths of the three-second reel come to a hair under 2.1s, which is a hair under the
+  // start of the third stretch's fourth frame by more than mediabunny rounds away: asked for as it
+  // is, the encoded side would show the frame before while the original, read 8s further on where
+  // the rounding comes out the other way, showed this one.
+  it("draws the frame a slider position a hair short of a frame's start is in, on both sides", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    frameRequests.length = 0;
+    scrubTo(host, 700);
+    expect(encodedFrames(30)).toEqual([[2, 3]]);
+    // Cut from 8s into the 30 fps source, so its fourth frame there is the source's 243rd.
+    expect(originalFrames(30)).toEqual([243]);
   });
 
   it("draws each decoded frame onto its pane at the frame's own size", async () => {
@@ -896,7 +912,7 @@ describe("playback", () => {
     };
     play.click();
     await vi.advanceTimersByTimeAsync(300);
-    expect(requestedSeconds().encoded).toEqual([0.5, 0.6, 0.7, 0.8]);
+    expect(encodedFrames(10)).toEqual(framesOf(0, 5, 8));
   });
 
   it("asks for each frame once at 30 fps, whose frame time is not a whole number of milliseconds", async () => {
@@ -1004,6 +1020,41 @@ describe("playback", () => {
       ...framesOf(2, 0, 9),
       ...framesOf(0, 0, 2),
     ]);
+  });
+
+  // The reel second the loop works a frame out from is the elapsed time less the stretches before
+  // it, which can come out a hair short of the frame it lands on: at 50 fps the third 0.4s stretch's
+  // second frame came out short of its start, so its first frame was asked for twice and its second
+  // never.
+  it("asks for each frame of every stretch once at 50 fps", async () => {
+    stretchSeconds = 0.4;
+    const host = hostSection();
+    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, { ...VIDEO_TRACK, packetRate: 50 }, host, totalsFor(3));
+    frameRequests.length = 0;
+    const play = playButton(host);
+    // Past the 63 frames this run asks for.
+    pauseFromDrawAfter(play, 70);
+    play.click();
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(encodedFrames(50)).toEqual([
+      ...framesOf(0, 0, 19),
+      ...framesOf(1, 0, 19),
+      ...framesOf(2, 0, 19),
+      ...framesOf(0, 0, 2),
+    ]);
+  });
+
+  // Played from the slider position above: the encoded side was a frame behind on the first draw
+  // and then skipped the frame it should have shown, while the original stayed where it should be.
+  it("keeps both sides on the same frame played from a slider position a hair short of one", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    scrubTo(host, 700);
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(110);
+    expect(encodedFrames(30)).toEqual(framesOf(2, 3, 6));
+    expect(originalFrames(30)).toEqual([243, 244, 245, 246]);
   });
 
   // A stretch with no length has no next frame in it to wake for, so the loop waits a frame rather
@@ -1138,6 +1189,23 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(frameRequests).toEqual([]);
     expect(play.textContent).toBe("Play");
+  });
+
+  // A file load or Reset lets go of the stretches before the tab holding the window is rebuilt, so a
+  // wake can come in between, with nothing left for it to work a frame out of.
+  it("ends playback quietly once the window has been emptied under it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const host = hostSection();
+    await loadSampled(host, 2);
+    const play = playButton(host);
+    play.click();
+    await vi.advanceTimersByTimeAsync(50);
+    resetState();
+    frameRequests.length = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(frameRequests).toEqual([]);
+    expect(play.textContent).toBe("Play");
+    expect(error.mock.calls).toEqual([]);
   });
 
   it("halts the run before it when a fresh comparison takes the window", async () => {
@@ -1297,7 +1365,12 @@ describe("playback that cannot keep up", () => {
     play.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(play.textContent).toBe("Play");
-    expect(requestedSeconds().encoded).toEqual([0.04, 0.12, 0.2]);
+    // 0.04s, 0.12s and 0.2s into the reel, each asked for at the start of the frame it is in.
+    expect(encodedFrames(30)).toEqual([
+      [0, 1],
+      [0, 3],
+      [0, 6],
+    ]);
     expect(vi.getTimerCount()).toBe(0);
   });
 });
