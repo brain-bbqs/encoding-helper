@@ -120,10 +120,10 @@ async function load(host: HTMLDivElement): Promise<void> {
   await loadEncodedIntoAB(encodedStretches(1), SETTINGS, VIDEO_TRACK, host, totalsFor(1));
 }
 
-/** A run of `count` one-second stretches, spread a few seconds apart the way the sampler places
- * them, loaded into `host`. */
+/** A run of `count` stretches, spread a few seconds apart the way the sampler places them, loaded
+ * into `host`. Each window is as long as the stub's file, as a run measures it: its longest track. */
 async function loadSampled(host: HTMLDivElement, count: number): Promise<void> {
-  const windows = Array.from({ length: count }, (_, i) => ({ startSeconds: i * 4, seconds: 1 }));
+  const windows = Array.from({ length: count }, (_, i) => ({ startSeconds: i * 4, seconds: stretchSeconds }));
   await loadEncodedIntoAB(encodedStretches(count), SETTINGS, VIDEO_TRACK, host, { bytes: 4096, windows });
 }
 
@@ -454,6 +454,9 @@ describe("loadEncodedIntoAB", () => {
     videoSeconds = 1;
     const host = hostSection();
     await loadSampled(host, 3);
+    const bands = [...host.querySelectorAll<HTMLElement>(".compare-reel-seg")];
+    expect(bands.map((b) => b.style.left)).toEqual(["0%", "33.333%", "66.667%"]);
+    expect(bands.map((b) => b.style.width)).toEqual(Array(3).fill("calc(33.333% - 2px)"));
     scrubTo(host, 1000);
     expect(progressLabel(host)).toBe("3.00s");
     scrubTo(host, 500);
