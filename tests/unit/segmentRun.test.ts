@@ -662,11 +662,11 @@ describe("encodeWindows", () => {
   // file cut at 17.017s), and an encode at a constant rate filled that gap by repeating the first
   // frame, so every frame after it showed the source frame before the one the A/B window pairs it
   // with. Moved back to zero first, the video starts where the window says the stretch does, and a
-  // typed rate is counted from there.
+  // typed rate is counted from there (in the same setpts as the lead it samples at).
   it.each([
     { fps: null, chain: "setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
-    { fps: 15, chain: "setpts=PTS-STARTPTS,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
-  ])("starts each cut stretch's video at zero, first in its one -vf (fps $fps)", async ({ fps, chain }) => {
+    { fps: 15, chain: "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+  ])("starts each cut stretch's video at zero, ahead of the rest of its one -vf (fps $fps)", async ({ fps, chain }) => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     await encodeWindows(run, { ...cli, fps }, cutInputs(WINDOWS), workers, ui, () => {});
@@ -679,7 +679,7 @@ describe("encodeWindows", () => {
 
   // Trimmed out of the whole video, a stretch keeps the source's own timestamps, which the trim
   // itself rebases.
-  it("leaves the whole video's timestamps alone when it trims a stretch out of it", async () => {
+  it("does not move the whole video to zero when it trims a stretch out of it", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     const data = new Uint8Array(8);
@@ -693,8 +693,10 @@ describe("encodeWindows", () => {
     await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
     expect(core.execs).toHaveLength(2);
     for (const args of core.execs) {
-      expect(args[args.indexOf("-vf") + 1]).toBe("fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
-      expect(args.join(" ")).not.toContain("setpts");
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+      expect(args.join(" ")).not.toContain("STARTPTS");
     }
   });
 

@@ -16,7 +16,7 @@
 import { errorMessage, fmtBytes } from "@brain-bbqs/utils";
 import { button, h } from "@brain-bbqs/ui";
 import { factGrid, infoIcon } from "../lib/dom";
-import { isDownscale, scaledDimensions } from "../lib/cliCommand";
+import { isDownscale, samplingLeadSeconds, scaledDimensions } from "../lib/cliCommand";
 import { UPSCALE_VIEW_INFO } from "../lib/explainers";
 import { describeFrameRate, FALLBACK_FPS } from "../lib/format";
 import { describeQuality, describeResolutionChange } from "../lib/qualityMatrix";
@@ -238,8 +238,9 @@ function locateInReel(relT: number): { index: number; offset: number } {
  * same offset from elsewhere in the source where the rounding came out the other way, could be a
  * frame ahead of it. A whole number of frames multiplied out comes within an ulp or two of the
  * timestamp the muxer wrote, which mediabunny does round onto it. The original is read at the same
- * start so that it shows the instant the encoded frame stands for: from later in a frame of an encode
- * at a lower frame rate, it would show a source frame the encode dropped.
+ * start, plus the lead an encode takes its frames from after it (see samplingLeadSeconds), so that it
+ * shows the source frame the encoded one was made from: from later in a frame of an encode at a lower
+ * frame rate, it would show a source frame the encode dropped.
  */
 function frameInReel(relT: number): { index: number; offset: number; start: number; next: number } {
   const { index, offset } = locateInReel(relT);
@@ -519,11 +520,18 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   drawError.style.display = "none";
   host.append(drawError);
 
+  // How far after an encoded frame's start the original is read: an eighth of a source frame, which is
+  // where an encode at a typed rate takes each frame from (see samplingLeadSeconds). At the source's
+  // own rate it finds the same frame on a source whose timestamps are exact, and on one whose
+  // timestamps were rounded to the millisecond, the frame that starts a hair after the encoded one's
+  // start, which is the frame encoded there. Read off the file the run encoded, as its encodes were.
+  const lead = samplingLeadSeconds(state.fps);
+
   // `relT` is a second of the reel, not of the source: it is turned into a stretch and the start of
-  // the encoded frame it falls in there, and the original is read at that start from where that
-  // stretch was cut. That is what keeps the two panes on the same content once the reel has run past
-  // the first stretch. Scrubbing and the segment buttons draw through here as playback does, so a
-  // paused frame is read at its start too and the two panes agree on it.
+  // the encoded frame it falls in there, and the original is read at that start, plus the lead, from
+  // where that stretch was cut. That is what keeps the two panes on the same content once the reel
+  // has run past the first stretch. Scrubbing and the segment buttons draw through here as playback
+  // does, so a paused frame is read at its start too and the two panes agree on it.
   //
   // The frames are the encode's, at the rate its own packets were written at (see
   // AbSegment.frameSeconds), which need not be the source's. When they differ, the encoded side is
@@ -536,7 +544,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     const { index, start } = frameInReel(relT);
     const segment = segments[index];
     const [originalFrame, encodedFrame] = await Promise.all([
-      sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start),
+      sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start + lead),
       segment.sink.getCanvas(start),
     ]);
     drawFrame(origCanvas, originalFrame);

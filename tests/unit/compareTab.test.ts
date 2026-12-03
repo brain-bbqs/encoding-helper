@@ -1151,7 +1151,8 @@ describe("running the sweep", () => {
 
   // A cut stretch is encoded with its video moved back to zero (see segmentRun's encodeSegment), so
   // a ticked rate is counted from the stretch's first frame. The command under the grid is the one
-  // to run on the whole file, which starts where it starts: the same rate, without the move.
+  // to run on the whole file, which starts where it starts: the same rate and lead, without the move
+  // to zero.
   it("encodes a cut stretch from zero at a ticked rate, and shows the command without the move", async () => {
     loadClip();
     sweepOf(["ultrafast"]);
@@ -1165,19 +1166,23 @@ describe("running the sweep", () => {
     expect(encodes().length).toBeGreaterThan(0);
     for (const args of encodes()) {
       expect(args.filter((a) => a === "-vf")).toHaveLength(1);
-      expect(args[args.indexOf("-vf") + 1]).toBe("setpts=PTS-STARTPTS,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
       expect(args).not.toContain("-r");
     }
     const command = panel.querySelector("pre.cmd")!.textContent!;
-    expect(command).toContain("-vf \\\n  fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2 ");
-    expect(command).not.toContain("setpts");
+    expect(command).toContain(
+      "-vf \\\n  settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2 ",
+    );
+    expect(command).not.toContain("STARTPTS");
     expect(command).not.toContain("-r ");
     await settleRun(panel);
   });
 
   // Without a keyframe table each stretch is trimmed out of the whole video, which keeps the
-  // source's own timestamps: nothing to move, and the trim is where it was.
-  it("trims a stretch out of the whole video at a ticked rate without moving its video", async () => {
+  // source's own timestamps: nothing to move to zero, and the trim is where it was.
+  it("trims a stretch out of the whole video at a ticked rate without moving its video to zero", async () => {
     loadClip();
     state.keyframeTimestampsSec = [];
     sweepOf(["ultrafast"]);
@@ -1198,7 +1203,9 @@ describe("running the sweep", () => {
         "-t",
         "2",
       ]);
-      expect(args[args.indexOf("-vf") + 1]).toBe("fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
     }
     await settleRun(panel);
   });

@@ -80,22 +80,44 @@ export function describeScale(scale: number, info?: { width: number; height: num
 }
 
 /**
- * The filter that takes the video to a typed frame rate, ahead of the scale or pad so that a frame it
- * drops is never scaled.
+ * How far after an instant a frame is taken from: where a typed rate takes the source frame each of
+ * its output frames shows (see typedRateFilters), and where the A/B window reads the original. An
+ * eighth of a source frame, to the microsecond.
  *
- * Output frame k stands for the instant k/rate, and the frame to show there is the one on screen at
- * that instant: the latest source frame that started at or before it, which is also the one the A/B
- * window pairs it with. `round=up` is what picks exactly that one. The filter keeps, for each output
- * frame, the latest source frame whose start (rounded into output frames) is at or before it, and
- * rounding up counts a frame as started only once it has, where the default rounding to the nearest
- * takes one that starts up to half an output frame later.
+ * Taken at the instant itself, a source frame that starts on it counts only if its timestamp is not
+ * a hair late, and real ones often are: rounded to the millisecond, as a remux out of Matroska
+ * leaves them (frame 2 of 30 fps at 67ms, just past 1/15s), or a few milliseconds off a camera's
+ * clock. 30 fps taken to 15 then stepped 1, 3 and 2 source frames where it should step 2, and the
+ * A/B window paired frames of an encode at the source's own rate with the frame before. An eighth
+ * of a frame clears that, and stays short of the quarter and the sixth of a frame by which 30 fps
+ * taken to 24, or 25 taken to 30, puts an output instant ahead of the next source frame.
+ */
+export function samplingLeadSeconds(sourceFps: number | null): number {
+  return Number((1 / (8 * (sourceFps || FALLBACK_FPS))).toFixed(6));
+}
+
+/**
+ * The filters that take the video to a typed frame rate, ahead of the scale or pad so that a frame
+ * they drop is never scaled.
+ *
+ * Output frame k stands for the instant k/rate and shows the latest source frame that started at or
+ * before samplingLeadSeconds after it, which is the one the A/B window pairs it with. The fps filter
+ * keeps, for each output frame, the latest source frame whose start (rounded into output frames) is
+ * at or before it, and `round=up` counts a frame as started only once it has, where the default
+ * rounding to the nearest takes one that starts up to half an output frame later. So setpts first
+ * moves every frame the lead earlier, and `round=up` then picks exactly that frame. setpts keeps
+ * only whole ticks of the time base it is given, and a source timed in thirtieths of a second would
+ * lose a whole frame where it should lose the lead, so `settb=AVTB` hands it microseconds. With
+ * `fromZero` the same setpts also moves the video back to start at zero (see
+ * FfmpegArgsOptions.startVideoAtZero).
  *
  * Not an output `-r`, which does its own conversion and keeps every frame until it has fallen more
  * than a frame behind: 50 fps taken to 25 that way showed, from the fourth frame on, the source frame
  * three before the one on screen.
  */
-function fpsFilter(rate: number): string {
-  return `fps=${rate}:round=up`;
+function typedRateFilters(rate: number, sourceFps: number | null, fromZero: boolean): string[] {
+  const start = fromZero ? "-STARTPTS" : "";
+  return ["settb=AVTB", `setpts=PTS${start}-${samplingLeadSeconds(sourceFps)}/TB`, `fps=${rate}:round=up`];
 }
 
 export function computeGop(cliState: CliState, fps: number): number {
@@ -121,8 +143,8 @@ export interface FfmpegArgsOptions {
    * a 29.97 fps file cut at 17.017s), and the cut is rebased on the earlier of the two. Encoded at a
    * constant rate as it is, that gap is filled by repeating the first frame, which puts every later
    * frame one behind the source frame the A/B window pairs it with; and a typed rate's frames are
-   * counted from zero rather than from the first frame. `setpts=PTS-STARTPTS`, ahead of everything
-   * else in the chain, moves the video back to start at zero, where the stretch is said to start. The
+   * counted from zero rather than from the first frame. `-STARTPTS` in a setpts ahead of the rate and
+   * the scale moves the video back to start at zero, where the stretch is said to start. The
    * audio keeps its timestamps, so it starts that much before the video: the A/B window draws video
    * alone, and the size is taken over the encode's whole length.
    *
@@ -166,8 +188,8 @@ export function buildFfmpegArgs(
   // it. The pad is only reached at full resolution, since scale's `-2` already lands on even
   // dimensions and padding an already-even frame is a no-op that only makes the command longer.
   const filters: string[] = [];
-  if (options.startVideoAtZero) filters.push("setpts=PTS-STARTPTS");
-  if (cliState.fps) filters.push(fpsFilter(cliState.fps));
+  if (cliState.fps) filters.push(...typedRateFilters(cliState.fps, info.fps, !!options.startVideoAtZero));
+  else if (options.startVideoAtZero) filters.push("setpts=PTS-STARTPTS");
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");
   if (filters.length) args.push("-vf", filters.join(","));

@@ -223,6 +223,10 @@ function segmentButtons(host: HTMLDivElement): [HTMLButtonElement, HTMLButtonEle
   return [prev, next];
 }
 
+/** How far past an encoded frame's start the original is read (see samplingLeadSeconds): an eighth of
+ * a frame of the source these tests load, whose rate is not known and so is taken as 30 fps. */
+const LEAD = 0.004167;
+
 /** The frames asked of the original's sink and of the stretches' sinks, as seconds into each. */
 function requestedSeconds(): { original: number[]; encoded: number[] } {
   return {
@@ -636,23 +640,43 @@ describe("the panes", () => {
   it("reads the original at the seconds the stretch on the other side was cut from", async () => {
     const host = hostSection();
     await loadSampled(host, 3);
-    expect(requestedSeconds()).toEqual({ original: [0], encoded: [0] });
+    expect(requestedSeconds()).toEqual({ original: [LEAD], encoded: [0] });
     frameRequests.length = 0;
     // Half way along the three-second reel is half a second into the second stretch, cut at 4s.
     scrubTo(host, 500);
-    expect(requestedSeconds()).toEqual({ original: [4.5], encoded: [0.5] });
+    expect(requestedSeconds()).toEqual({ original: [4.5 + LEAD], encoded: [0.5] });
   });
+
+  // An encode at a typed rate takes each frame from a lead after the instant it stands for (see
+  // samplingLeadSeconds), and the original is read there too, whatever the rate. On a source whose
+  // timestamps are exact that is the frame on screen at the start itself; on one whose timestamps
+  // were rounded to the millisecond it is the frame that starts a hair late: frame 2 of 30 fps, at
+  // 67ms, was read at 1/15s as frame 1.
+  it.each([
+    { label: "50 fps", fps: 50, lead: 0.0025 },
+    { label: "an unknown rate", fps: null, lead: 0.004167 },
+  ])(
+    "reads the original an eighth of a source frame after the encoded frame's start ($label)",
+    async ({ fps, lead }) => {
+      state.fps = fps;
+      const host = hostSection();
+      await loadSampled(host, 3);
+      frameRequests.length = 0;
+      scrubTo(host, 500);
+      expect(requestedSeconds()).toEqual({ original: [4.5 + lead], encoded: [0.5] });
+    },
+  );
 
   // A sink asked for the very end of its stretch has no frame to give, so the reel's last
   // thousandth stops a hair short of it, in the last stretch's last frame, which both sides are read
-  // at the start of.
+  // at the start of (the original a lead after it).
   it("stops a hair short of the end of the last stretch", async () => {
     const host = hostSection();
     await loadSampled(host, 2);
     frameRequests.length = 0;
     scrubTo(host, 1000);
     expect(encodedFrames(30)).toEqual([[1, 29]]);
-    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30], encoded: [29 / 30] });
+    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30 + LEAD], encoded: [29 / 30] });
   });
 
   // 700 thousandths of the three-second reel come to a hair under 2.1s, which is a hair under the
@@ -821,7 +845,7 @@ describe("a downscaled encode", () => {
     await flush();
     expect(sampledEncode.upscaleSmoothing).toBe(true);
     expect(host.querySelectorAll(".pane-label")[1].getAttribute("title")).toContain("with smoothing");
-    expect(requestedSeconds()).toEqual({ original: [0], encoded: [0] });
+    expect(requestedSeconds()).toEqual({ original: [LEAD], encoded: [0] });
     expect(smoothing).toEqual([false, false, true, true]);
     // Remembered across loads, so the next comparison opens on the view the reader chose.
     const again = hostSection();
@@ -842,7 +866,7 @@ describe("a downscaled encode", () => {
     select.value = "smooth";
     select.dispatchEvent(new Event("change"));
     expect(encodedFrames(30)).toEqual([[1, 0]]);
-    expect(requestedSeconds().original).toEqual([4]);
+    expect(requestedSeconds().original).toEqual([4 + LEAD]);
   });
 });
 
@@ -1090,7 +1114,7 @@ describe("playback", () => {
     expect(encodedFrames(30)).toEqual([...framesOf(0, 27, 29), ...framesOf(1, 0, 6)]);
     // At the very start of the second stretch, on both sides: it was cut from 4s into the source.
     expect(requestedSeconds().encoded[3]).toBe(0);
-    expect(requestedSeconds().original[3]).toBe(4);
+    expect(requestedSeconds().original[3]).toBe(4 + LEAD);
   });
 
   // Each stretch runs half a millisecond past its thirtieth frame, so a 31st would start in the last

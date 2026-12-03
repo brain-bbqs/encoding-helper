@@ -8,6 +8,7 @@ import {
   encodedFileName,
   formatCliCommand,
   isDownscale,
+  samplingLeadSeconds,
   scaledDimensions,
   scaleFilter,
 } from "../../src/lib/cliCommand";
@@ -26,6 +27,20 @@ describe("computeGop", () => {
 
   it("is never less than 1 frame", () => {
     expect(computeGop(baseCli({ keyframeInterval: 0.001 }), 1)).toBe(1);
+  });
+});
+
+// An eighth of a source frame: clear of timestamps rounded to the millisecond or jittered by a couple,
+// and of the quarter and the sixth of a frame that 30 fps taken to 24, or 25 taken to 30, leaves
+// between an output instant and the next source frame.
+describe("samplingLeadSeconds", () => {
+  it.each([
+    { label: "30 fps", fps: 30, lead: 0.004167 },
+    { label: "50 fps", fps: 50, lead: 0.0025 },
+    { label: "29.97 fps", fps: 30000 / 1001, lead: 0.004171 },
+    { label: "an unknown rate, taken as 30 fps", fps: null, lead: 0.004167 },
+  ])("is an eighth of a frame of $label", ({ fps, lead }) => {
+    expect(samplingLeadSeconds(fps)).toBe(lead);
   });
 });
 
@@ -105,19 +120,31 @@ describe("buildFfmpegArgs", () => {
     expect(args[args.indexOf("-g") + 1]).toBe("60");
   });
 
-  // Output frame k of a typed rate N stands for the instant k/N, and the frame on screen then is the
-  // latest source frame that started at or before it. The fps filter's round=up picks exactly that
-  // one; its default rounding picks one starting up to half an output frame later, and an output -r
-  // keeps every frame until it has fallen more than a frame behind (50 fps taken to 25 showed the
-  // frame three before the one on screen).
-  it("samples a typed rate with an fps filter that keeps the frame on screen at each instant", () => {
+  // Output frame k of a typed rate N stands for the instant k/N, and shows the latest source frame
+  // that started at or before that instant plus samplingLeadSeconds: the frame on screen just after
+  // it, where the A/B window reads the original. The fps filter's round=up keeps exactly the latest
+  // frame started by each instant, so every frame is first moved the lead earlier. Without the lead a
+  // source whose timestamps are rounded to the millisecond (frame 2 of 30 fps at 67ms, just past
+  // 1/15s) gave every other output frame of 15 fps the frame before. Its default rounding picks one
+  // starting up to half an output frame later, and an output -r keeps every frame until it has
+  // fallen more than a frame behind (50 fps taken to 25 showed the frame three before). settb=AVTB
+  // is there because setpts truncates to a whole tick of the time base it is given, and a source
+  // timed in thirtieths of a second would then lose a whole frame rather than the lead.
+  it("samples a typed rate a lead after each instant with an fps filter", () => {
     const args = buildFfmpegArgs(baseCli({ fps: 24, pad: false }), info);
-    expect(args[args.indexOf("-vf") + 1]).toBe("fps=24:round=up");
+    expect(args[args.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.004167/TB,fps=24:round=up");
+  });
+
+  it("takes the lead from the source's own rate, or from 30 fps when that is not known", () => {
+    const at50 = buildFfmpegArgs(baseCli({ fps: 25, pad: false }), { ...info, fps: 50 });
+    expect(at50[at50.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.0025/TB,fps=25:round=up");
+    const unknown = buildFfmpegArgs(baseCli({ fps: 25, pad: false }), { ...info, fps: null });
+    expect(unknown[unknown.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.004167/TB,fps=25:round=up");
   });
 
   it("passes a fractional rate to the filter as it was given", () => {
     const args = buildFfmpegArgs(baseCli({ fps: 14.985, pad: false }), info);
-    expect(args[args.indexOf("-vf") + 1]).toBe("fps=14.985:round=up");
+    expect(args[args.indexOf("-vf") + 1]).toBe("settb=AVTB,setpts=PTS-0.004167/TB,fps=14.985:round=up");
   });
 
   it("never asks for the rate with -r", () => {
@@ -125,8 +152,13 @@ describe("buildFfmpegArgs", () => {
     expect(buildFfmpegArgs(baseCli({ fps: null }), info)).not.toContain("-r");
   });
 
-  it("leaves the frame rate alone when none is set", () => {
-    expect(buildFfmpegArgs(baseCli({ fps: null }), info).join(" ")).not.toContain("fps=");
+  // Re-encoded at the source's own rate, every frame is kept, so there is nothing to sample a lead
+  // after.
+  it("leaves the frame rate and the timestamps alone when none is set", () => {
+    const command = buildFfmpegArgs(baseCli({ fps: null }), info).join(" ");
+    expect(command).not.toContain("fps=");
+    expect(command).not.toContain("setpts");
+    expect(command).not.toContain("settb");
   });
 
   // Ahead of the scale or the pad, in the same -vf: a second -vf would replace the first rather than
@@ -137,18 +169,19 @@ describe("buildFfmpegArgs", () => {
   ])("puts the rate ahead of $rest in the one -vf", ({ scale, pad, rest }) => {
     const args = buildFfmpegArgs(baseCli({ fps: 25, scale, pad }), info);
     expect(args.filter((a) => a === "-vf")).toHaveLength(1);
-    expect(args[args.indexOf("-vf") + 1]).toBe(`fps=25:round=up,${rest}`);
+    expect(args[args.indexOf("-vf") + 1]).toBe(`settb=AVTB,setpts=PTS-0.004167/TB,fps=25:round=up,${rest}`);
   });
 
   // A stretch copy-cut out of the source can have its video start after zero; the sampled encodes
-  // of one move it back first, so the rate is counted from the stretch's first frame.
-  it("starts the video at zero ahead of every other filter when asked to", () => {
+  // of one move it back first, in the same setpts as the lead, so the rate is counted from the
+  // stretch's first frame.
+  it("starts the video at zero with the lead, ahead of the rate, when asked to", () => {
     const args = buildFfmpegArgs(baseCli({ fps: 25, scale: 0.5 }), info, "snip.mp4", "out.mp4", {
       startVideoAtZero: true,
     });
     expect(args.filter((a) => a === "-vf")).toHaveLength(1);
     expect(args[args.indexOf("-vf") + 1]).toBe(
-      "setpts=PTS-STARTPTS,fps=25:round=up,scale=trunc(iw*0.5/2)*2:-2:flags=lanczos",
+      "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=25:round=up,scale=trunc(iw*0.5/2)*2:-2:flags=lanczos",
     );
   });
 
@@ -157,11 +190,14 @@ describe("buildFfmpegArgs", () => {
     expect(args[args.indexOf("-vf") + 1]).toBe("setpts=PTS-STARTPTS");
   });
 
-  // The command shown and the whole-file encode run on the source itself, whose timestamps are its own.
-  it.each([{}, { startVideoAtZero: false }])("leaves the video's timestamps alone otherwise (%o)", (options) => {
+  // The command shown and the whole-file encode run on the source itself, whose timestamps are its
+  // own: only the lead moves them.
+  it.each([{}, { startVideoAtZero: false }])("starts the video where the source does otherwise (%o)", (options) => {
     const args = buildFfmpegArgs(baseCli({ fps: 25 }), info, "in.mp4", "out.mp4", options);
-    expect(args[args.indexOf("-vf") + 1]).toBe("fps=25:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2");
-    expect(buildFfmpegArgs(baseCli({ fps: 25 }), info).join(" ")).not.toContain("setpts");
+    expect(args[args.indexOf("-vf") + 1]).toBe(
+      "settb=AVTB,setpts=PTS-0.004167/TB,fps=25:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+    );
+    expect(buildFfmpegArgs(baseCli({ fps: 25 }), info).join(" ")).not.toContain("STARTPTS");
   });
 
   // The encoder sees frames at the typed rate, so the keyframe interval is counted in those.
