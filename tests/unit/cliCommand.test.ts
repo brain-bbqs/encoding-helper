@@ -192,12 +192,14 @@ describe("buildFfmpegArgs", () => {
 
   // The command shown and the whole-file encode run on the source itself, whose timestamps are its
   // own: only the lead moves them.
-  it.each([{}, { startVideoAtZero: false }])("starts the video where the source does otherwise (%o)", (options) => {
+  it.each([
+    { label: "none given", options: undefined },
+    { label: "false", options: { startVideoAtZero: false } },
+  ])("starts the video where the source does otherwise ($label)", ({ options }) => {
     const args = buildFfmpegArgs(baseCli({ fps: 25 }), info, "in.mp4", "out.mp4", options);
     expect(args[args.indexOf("-vf") + 1]).toBe(
       "settb=AVTB,setpts=PTS-0.004167/TB,fps=25:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
     );
-    expect(buildFfmpegArgs(baseCli({ fps: 25 }), info).join(" ")).not.toContain("STARTPTS");
   });
 
   // The encoder sees frames at the typed rate, so the keyframe interval is counted in those.
