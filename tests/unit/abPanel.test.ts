@@ -250,7 +250,10 @@ const MP4_TIMING = new Map<number, { timescale: number; frameTicks: number }>([
   [60, { timescale: 15360, frameTicks: 256 }],
   [30000 / 1001, { timescale: 30000, frameTicks: 1001 }],
   [60000 / 1001, { timescale: 60000, frameTicks: 1001 }],
-  // What ffmpeg made of -r 7.50215543098854, the nearest it could get with numbers under a million.
+  // What an output -r 7.50215543098854 wrote, the nearest fraction it could make of numbers under a
+  // million, back when the command passed a typed rate that way. The fps filter that does it now
+  // writes 2688750/358397, the same rate to within floating point; this stays as an encode whose
+  // rate is not quite the one its run asked for.
   [938017 / 125033, { timescale: 938017, frameTicks: 125033 }],
 ]);
 
@@ -1230,9 +1233,9 @@ describe("playback", () => {
   });
 
   // The rate measured off the encode is the one its frames start by, even where the run asked for
-  // one: ffmpeg can only get a rate written in many decimals to the nearest fraction of numbers under
-  // a million, and a step a hair shorter than the encode's frames reads every frame after the first
-  // a hair before its start, which is the frame before.
+  // one: a rate given in many decimals is written as the nearest fraction ffmpeg can make of it (an
+  // output -r made it of numbers under a million), and a step a hair shorter than the encode's
+  // frames reads every frame after the first a hair before its start, which is the frame before.
   it("steps at the encode's measured rate when ffmpeg could only approximate the run's", async () => {
     const written = 938017 / 125033;
     encodedRate = written;

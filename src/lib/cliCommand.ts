@@ -79,6 +79,25 @@ export function describeScale(scale: number, info?: { width: number; height: num
   return `${label} (${width}×${height})`;
 }
 
+/**
+ * The filter that takes the video to a typed frame rate, first in the chain so that a frame it drops
+ * is never scaled.
+ *
+ * Output frame k stands for the instant k/rate, and the frame to show there is the one on screen at
+ * that instant: the latest source frame that started at or before it, which is also the one the A/B
+ * window pairs it with. `round=up` is what picks exactly that one. The filter keeps, for each output
+ * frame, the latest source frame whose start (rounded into output frames) is at or before it, and
+ * rounding up counts a frame as started only once it has, where the default rounding to the nearest
+ * takes one that starts up to half an output frame later.
+ *
+ * Not an output `-r`, which does its own conversion and keeps every frame until it has fallen more
+ * than a frame behind: 50 fps taken to 25 that way showed, from the fourth frame on, the source frame
+ * three before the one on screen.
+ */
+function fpsFilter(rate: number): string {
+  return `fps=${rate}:round=up`;
+}
+
 export function computeGop(cliState: CliState, fps: number): number {
   return Math.max(1, Math.round(cliState.keyframeInterval * fps));
 }
@@ -120,11 +139,11 @@ export function buildFfmpegArgs(cliState: CliState, info: VideoInfo, inName?: st
   // it. The pad is only reached at full resolution, since scale's `-2` already lands on even
   // dimensions and padding an already-even frame is a no-op that only makes the command longer.
   const filters: string[] = [];
+  if (cliState.fps) filters.push(fpsFilter(cliState.fps));
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");
   if (filters.length) args.push("-vf", filters.join(","));
   if (cliState.faststart) args.push("-movflags", "+faststart");
-  if (cliState.fps) args.push("-r", String(cliState.fps));
   if (cliState.audioMode === "copy") args.push("-c:a", "copy");
   else args.push("-an");
   args.push(outName || encodedFileName("MP4"));

@@ -105,10 +105,46 @@ describe("buildFfmpegArgs", () => {
     expect(args[args.indexOf("-g") + 1]).toBe("60");
   });
 
-  it("forces the output frame rate only when one is set", () => {
-    const args = buildFfmpegArgs(baseCli({ fps: 24 }), info);
-    expect(args[args.indexOf("-r") + 1]).toBe("24");
+  // Output frame k of a typed rate N stands for the instant k/N, and the frame on screen then is the
+  // latest source frame that started at or before it. The fps filter's round=up picks exactly that
+  // one; its default rounding picks one starting up to half an output frame later, and an output -r
+  // keeps every frame until it has fallen more than a frame behind (50 fps taken to 25 showed the
+  // frame three before the one on screen).
+  it("samples a typed rate with an fps filter that keeps the frame on screen at each instant", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 24, pad: false }), info);
+    expect(args[args.indexOf("-vf") + 1]).toBe("fps=24:round=up");
+  });
+
+  it("passes a fractional rate to the filter as it was given", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 14.985, pad: false }), info);
+    expect(args[args.indexOf("-vf") + 1]).toBe("fps=14.985:round=up");
+  });
+
+  it("never asks for the rate with -r", () => {
+    expect(buildFfmpegArgs(baseCli({ fps: 24 }), info)).not.toContain("-r");
     expect(buildFfmpegArgs(baseCli({ fps: null }), info)).not.toContain("-r");
+  });
+
+  it("leaves the frame rate alone when none is set", () => {
+    expect(buildFfmpegArgs(baseCli({ fps: null }), info).join(" ")).not.toContain("fps=");
+  });
+
+  // Ahead of the scale or the pad, in the same -vf: a second -vf would replace the first rather than
+  // add to it, and a frame the rate drops is then never scaled.
+  it.each([
+    { scale: 0.5, pad: true, rest: "scale=trunc(iw*0.5/2)*2:-2:flags=lanczos" },
+    { scale: 1, pad: true, rest: "pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+  ])("puts the rate ahead of $rest in the one -vf", ({ scale, pad, rest }) => {
+    const args = buildFfmpegArgs(baseCli({ fps: 25, scale, pad }), info);
+    expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+    expect(args[args.indexOf("-vf") + 1]).toBe(`fps=25:round=up,${rest}`);
+  });
+
+  // The encoder sees frames at the typed rate, so the keyframe interval is counted in those.
+  it("sizes the GOP for the typed rate", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 24, keyframeInterval: 2 }), info);
+    expect(args[args.indexOf("-g") + 1]).toBe("48");
+    expect(args[args.indexOf("-keyint_min") + 1]).toBe("48");
   });
 
   it("uses provided input/output names, falling back to defaults", () => {

@@ -275,10 +275,10 @@ describe("the command builder's fields", () => {
 
     type(panel, "cliFps", "-5");
     expect(cli.fps).toBe(1);
-    expect(command(panel)).toContain("-r 1");
+    expect(command(panel)).toContain("fps=1:round=up");
     type(panel, "cliFps", "1000");
     expect(cli.fps).toBe(240);
-    expect(command(panel)).toContain("-r 240");
+    expect(command(panel)).toContain("fps=240:round=up");
     // What was typed stays under the cursor; only what it is taken to mean is held.
     expect(panel.querySelector<HTMLInputElement>("#cliFps")!.value).toBe("1000");
   });
@@ -384,13 +384,14 @@ describe("the command builder's fields", () => {
     const panel = renderTab();
     type(panel, "cliFps", "15");
     expect(cli.fps).toBe(15);
-    expect(command(panel)).toContain("-r 15");
+    expect(command(panel)).toContain("fps=15:round=up");
+    expect(command(panel)).not.toContain("-r ");
     // The GOP follows the rate the output will have, not the source's.
     expect(command(panel)).toContain("-g 15");
 
     type(panel, "cliFps", "");
     expect(cli.fps).toBeNull();
-    expect(command(panel)).not.toContain("-r ");
+    expect(command(panel)).not.toContain("fps=");
     expect(command(panel)).toContain("-g 30");
   });
 });
