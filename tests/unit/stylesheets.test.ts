@@ -11,7 +11,7 @@ import { buildAnalysisDocument } from "../../src/lib/analysisDoc";
 import { DEMO_GROUPS } from "../../src/lib/demoArchive";
 import { LABEL_COST } from "../../src/ui/atomsTab";
 import { CHART_WIDTH } from "../../src/ui/chartAxes";
-import { HIST_HEIGHT_PX, HIST_MIN_BAR_PX } from "../../src/ui/seekTab";
+import { HIST_BAR_GAP_PX, HIST_HEIGHT_PX, HIST_MIN_BAR_PX } from "../../src/ui/seekTab";
 
 /**
  * Where the two sheets mean to differ: each selector they share, with the properties both declare that may hold
@@ -192,8 +192,9 @@ describe("the page stylesheet, against the TypeScript constants the code draws w
     expect(px(declared(".seek-scatter", "max-width"))).toBe(CHART_WIDTH);
   });
 
-  it("sizes the GOP histogram's bars against the box and the floor the sheet gives them", () => {
+  it("sizes the GOP histogram's bars against the box, gap and floor the sheet gives them", () => {
     expect(px(declared(".hist", "height"))).toBe(HIST_HEIGHT_PX);
+    expect(px(declared(".hist", "gap"))).toBe(HIST_BAR_GAP_PX);
     expect(px(declared(".hist .bar", "min-height"))).toBe(HIST_MIN_BAR_PX);
   });
 

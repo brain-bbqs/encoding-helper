@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.24
+
+#### 🐛 Bug Fix
+
+- The GOP histogram no longer goes blank for files with hundreds of GOPs: past 60, each bar covers a run of them and shows the longest ([#98](https://github.com/brain-bbqs/encoding-helper/pull/98))
+
 ## 1.5.23
 
 #### 🐛 Bug Fix

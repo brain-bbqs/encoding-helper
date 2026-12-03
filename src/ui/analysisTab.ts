@@ -72,6 +72,7 @@ import {
 } from "./inspectTab";
 import {
   bFramesBadge,
+  gopHistogramNote,
   gopRows,
   GOP_TITLE,
   renderGopHistogram,
@@ -197,7 +198,9 @@ function gopSection(): AnalysisSection | null {
     { kind: "badge", ...bFramesBadge() },
   ];
   if (gop.length > 1) {
-    blocks.push({ kind: "figure", caption: GOP_HISTOGRAM_CAPTION, element: renderGopHistogram(gop) });
+    const note = gopHistogramNote(gop.length);
+    const caption = note ? `${GOP_HISTOGRAM_CAPTION}. ${note}` : GOP_HISTOGRAM_CAPTION;
+    blocks.push({ kind: "figure", caption, element: renderGopHistogram(gop) });
   }
   return { title: GOP_TITLE, blocks };
 }
