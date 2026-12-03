@@ -1229,16 +1229,37 @@ describe("playback", () => {
   });
 
   it("starts the reel over when Play is pressed with the playhead parked at the end", async () => {
+    // An encode at a third of the source's rate, so that its last frame (from 0.9s) is the encode's
+    // and not the source's (from 0.967s).
+    encodedRate = 10;
     const host = hostSection();
     await load(host);
     // Inside the last frame rather than on the very end, where the loop's own wrap would start the
     // reel over whether or not Play did.
-    scrubTo(host, 990);
-    expect(progressLabel(host)).toBe("0.99s");
+    scrubTo(host, 950);
+    expect(progressLabel(host)).toBe("0.95s");
     playButton(host).click();
     await vi.advanceTimersByTimeAsync(0);
     expect(progressLabel(host)).toBe("0.00s");
     expect(scrubBar(host).value).toBe("0");
+  });
+
+  // The other way about: a source whose packets average 20.08 a second, encoded at 30, has two
+  // frames left to play from 0.955s, though that is inside the last frame at the source's average.
+  it("plays out the encode's last frames when Play is pressed less than a source frame from the end", async () => {
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      SETTINGS,
+      { ...VIDEO_TRACK, packetRate: 20.0836820083682 },
+      host,
+      totalsFor(1),
+    );
+    scrubTo(host, 955);
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[0, 28]]);
   });
 
   it("moves the playhead when scrubbed or stepped mid-playback rather than stopping", async () => {
