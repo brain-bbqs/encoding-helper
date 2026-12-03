@@ -1374,3 +1374,76 @@ describe("playback that cannot keep up", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 });
+
+// Without cross-origin isolation, which this app does not ask for, browsers coarsen and jitter
+// performance.now(): to about 100 µs in Chrome and about a millisecond in Firefox and Safari. The
+// fake timers keep to whole milliseconds, so the clock is coarsened over them here to 2ms, or put a
+// varying fraction of a millisecond behind them.
+describe("playback on a coarse clock", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  /** Has performance.now() read the fake clock through `read`. */
+  function readClockThrough(read: (now: number) => number): void {
+    const fakeNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => read(fakeNow()));
+  }
+
+  // The timer is set for the start of the next frame and fires on time, but the clock can read a
+  // hair short of it, which is the frame before: that frame was asked for a second time and the one
+  // the timer was set for shown a timer later.
+  it.each([
+    { clock: "in 2ms steps", read: (now: number) => Math.floor(now / 2) * 2 },
+    { clock: "up to a millisecond behind", read: (now: number) => now - ((now * 0.618) % 1) * 0.999 },
+  ])("asks for each frame once on a clock read $clock", async ({ read }) => {
+    const host = hostSection();
+    await load(host);
+    readClockThrough(read);
+    frameRequests.length = 0;
+    playButton(host).click();
+    // Frame 12 starts at 0.4s, and a wake timed off a reading that lags can come a clock step after.
+    await vi.advanceTimersByTimeAsync(420);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 0, 12));
+  });
+
+  // Trusting the timer over the clock is only ever for a reading short of the frame the timer was
+  // set for. A draw slower than a frame leaves the clock ahead of it, and the frames it ran past are
+  // dropped rather than the reel slowed down to show them.
+  it("still drops frames to keep time when every draw is slower than a frame", async () => {
+    const host = hostSection();
+    await load(host);
+    readClockThrough((now) => Math.floor(now / 2) * 2);
+    frameRequests.length = 0;
+    // Every encoded frame takes 50ms to come back, a frame and a half.
+    frameAt = (_seconds, track) =>
+      track === state.videoTrack
+        ? Promise.resolve(null)
+        : new Promise((resolve) => setTimeout(() => resolve(null), 50));
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(400);
+    // Asked for every 50ms, each at the frame the clock had reached: 0.4s in is frame 12.
+    expect(encodedFrames(30).map(([, frame]) => frame)).toEqual([0, 1, 3, 4, 6, 7, 9, 10, 12]);
+    expect(progressLabel(host)).toBe("0.40s");
+  });
+
+  // A playhead moved mid-playback is a new start, so the second the pending wake was set for no
+  // longer says anything about where the reel is.
+  it("follows the playhead back when it is scrubbed behind the frame the next wake is for", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    readClockThrough((now) => Math.floor(now / 2) * 2);
+    scrubTo(host, 500);
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(100);
+    frameRequests.length = 0;
+    // 0.3s in, the first stretch's tenth frame, which the scrub draws itself.
+    scrubTo(host, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    // The wake already set, for 1.6333s in the second stretch, comes in the scrubbed-to frame and
+    // draws it again; from there the frames follow the new playhead, and none is the second
+    // stretch's.
+    const frames = encodedFrames(30);
+    expect(frames.filter((frame, i) => i === 0 || frame[1] !== frames[i - 1][1])).toEqual(framesOf(0, 9, 12));
+  });
+});

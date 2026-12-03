@@ -568,14 +568,23 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   // frame the elapsed time lands on: when decoding cannot keep up it drops frames rather than
   // drifting into slow motion, keeping the two sides on the same timeline.
   let playing = false;
+  // The second of the reel playback last started from, and what the clock read then: the reel has
+  // run as long since then as the clock has.
   let baseT = 0;
   let baseWall = 0;
+  // The second of the reel the loop's pending wake was set for, which is where the next frame or
+  // the next stretch starts; null until the loop sets one, and again whenever the reel is started
+  // from somewhere else, since then it is a second of the timeline that was left.
+  let wakeFor: number | null = null;
   // Bumped on every press of Play, so a loop still awaiting a frame from the run before it neither
   // keeps drawing nor stops the run that replaced it.
   let playRun = 0;
+  /** Starts the reel's clock over from `relT`: on Play, on a scrub or a segment jump mid-playback,
+   * and when the loop wraps back to the first stretch. */
   const rebase = (relT: number): void => {
     baseT = relT;
     baseWall = performance.now();
+    wakeFor = null;
   };
   const stopPlayback = (): void => {
     playing = false;
@@ -589,32 +598,42 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
       // file load or Reset lets go of the stretches before that, leaving the window empty, and a wake
       // in between has no frame to work out.
       while (playing && run === playRun && host.isConnected && sampledEncode.abSegments === segments) {
-        let now = performance.now();
-        let relT = baseT + (now - baseWall) / 1000;
+        // Where the clock has the reel, but never short of the second the timer was set for. Pages
+        // that are not cross-origin isolated, which this app does not ask to be, get a coarsened and
+        // jittered performance.now(): to about 100 µs in Chrome and about a millisecond in Firefox
+        // and Safari. A wake on time for a frame's start could then read a hair short of it, which
+        // is the frame before: that frame was asked for a second time and the one the timer was for
+        // shown a timer late. So the timer is trusted over the clock, but only ever to move the reel
+        // later: a draw slower than a frame leaves the clock ahead of the wake, and the frames it ran
+        // past are dropped rather than the reel slowed down to show them.
+        let relT = baseT + (performance.now() - baseWall) / 1000;
+        if (wakeFor !== null && relT < wakeFor) relT = wakeFor;
         // The reel is every sampled stretch end to end, so this runs through all of them and then
         // back to the first, the way a player set to repeat would: rebasing to 0 keeps the same
         // wall-clock pacing loop running instead of restarting it from Play.
         if (relT >= shownSeconds - STRETCH_END_TOLERANCE) {
           rebase(0);
           relT = 0;
-          now = baseWall;
         }
         showTime(relT);
         // Wakes where the stretch on screen starts its next frame (see `frameInReel`). Its frames are
         // a frame apart from its own offset 0, so that is where they change; timed from anywhere
         // else, a wake can sit just short of a frame's end, where rounding the timer up to whole
         // milliseconds carries some wakes into the frame after and not others, skipping one frame
-        // and asking for the next twice.
+        // and asking for the next twice. A stretch with no length has no next frame to wait for, and
+        // not waiting would spin, so that waits a frame.
         //
         // Worked out before the draw rather than after it: a comparison loaded while the draw is
         // waiting on a frame swaps the stretches `frameInReel` reads for ones this loop's `segments`
         // may not have as many of. Nothing has waited since the loop checked it is still the live
-        // run, so here the two are still the same.
-        const { offset, next } = frameInReel(relT, frameStep);
-        const untilNext = next - offset;
+        // run, so here the two are still the same. The wake is noted before the draw too, so that a
+        // scrub or a segment jump while the frame decodes clears it rather than being written over.
+        const { index, offset, next } = frameInReel(relT, frameStep);
+        wakeFor = next > offset ? reelStartOfSegment(index) + next : relT + frameStep;
+        // Timed from where the reel's clock started rather than from the reading above, which the
+        // reel second may now be ahead of.
+        const nextWall = baseWall + (wakeFor - baseT) * 1000;
         await drawAt(relT);
-        // A stretch with no length has no next frame to wait for, and not waiting would spin.
-        const nextWall = now + (untilNext > 0 ? untilNext : frameStep) * 1000;
         const wait = nextWall - performance.now();
         // Rounded up: a timer's delay is whole milliseconds, so 33.3 would wake at 33, a fraction
         // before the next frame, and ask for the one just drawn a second time. Less a hair first, so
