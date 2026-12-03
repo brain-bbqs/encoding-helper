@@ -355,6 +355,19 @@ describe("a store that cannot be trusted", () => {
     expect(held.has("sizeless")).toBe(false);
   });
 
+  // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
+  // refused, often nothing at all, so a record of 0 B is a square that was never encoded rather
+  // than one that came to nothing.
+  it("leaves behind a square remembered at 0 B", async () => {
+    const cache = open();
+    cache.writeMeasurement("good", measurement(10));
+    await cache.flush();
+    await seed("measurements", { key: "empty", b: 0, s: 2, ms: 300, lastUsed: 1 });
+    const held = await cache.readMeasurements(["good", "empty"]);
+    expect(held.get("good")?.bytes).toBe(10);
+    expect(held.has("empty")).toBe(false);
+  });
+
   // A stretch list with a broken entry is a list that cannot be reused whole, and a partial reuse
   // would measure different seconds from the run it came from. The keys are written by hand, so a
   // well-formed record under one is the control: it is recalled, so the three misses are the checks

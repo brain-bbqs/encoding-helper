@@ -29,18 +29,17 @@ import {
   type RunUi,
 } from "../../src/ui/segmentRun";
 import { deferred } from "./helpers/async";
+import type { FakeCoreControl } from "./helpers/fakeCore";
 
-/** What the faked cores were asked to do, and what a test wants the next exec to do. */
+/** What the faked cores were asked to do, what they wrote and deleted, and what a test wants the
+ * next exec to do (see helpers/fakeCore). */
 const core = vi.hoisted(() => ({
   execs: [] as string[][],
   writes: [] as string[],
   deletes: [] as string[],
   terminated: 0,
-  /** How many bytes a readFile hands back, read off the core's last exec, so outputs can differ. */
-  sizeOf: ((): number => 3) as (args: string[]) => number,
-  /** Stands in for the encode itself; the default finishes at once with nothing said. It resolves
-   * the exit code, as the real core's exec does, and 0 when it resolves nothing. */
-  exec: null as ((args: string[], handle: { log(message: string): void }) => Promise<number | void>) | null,
+  sizeOf: ((): number => 3) as FakeCoreControl["sizeOf"],
+  exec: null as FakeCoreControl["exec"],
 }));
 
 /** The stubbed decoder's answer for an encode's length, and how many Inputs were let go of. */
@@ -50,48 +49,11 @@ const fetchFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
 
-vi.mock("@ffmpeg/ffmpeg", () => {
-  class FakeFFmpeg {
-    private onLog: ((payload: { message: string }) => void) | null = null;
-    /** The command whose output the next read hands back. */
-    private lastExec: string[] = [];
-    /** The execs still in flight, which terminate() fails the way the real core does. */
-    private pending: ((err: Error) => void)[] = [];
-    on(event: string, handler: (payload: { message: string }) => void): void {
-      if (event === "log") this.onLog = handler;
-    }
-    load(): Promise<void> {
-      return Promise.resolve();
-    }
-    terminate(): void {
-      core.terminated++;
-      for (const reject of this.pending) reject(new Error("called FFmpeg.terminate()"));
-      this.pending = [];
-    }
-    writeFile(path: string, data: Uint8Array): Promise<void> {
-      // The real client transfers the buffer it is handed, which detaches the caller's view.
-      structuredClone(data, { transfer: [data.buffer] });
-      core.writes.push(path);
-      return Promise.resolve();
-    }
-    exec(args: string[]): Promise<number> {
-      core.execs.push(args);
-      this.lastExec = args;
-      const log = (message: string): void => this.onLog?.({ message });
-      return new Promise<number>((resolve, reject) => {
-        this.pending.push(reject);
-        (core.exec ? core.exec(args, { log }) : Promise.resolve()).then((code) => resolve(code ?? 0), reject);
-      });
-    }
-    readFile(): Promise<Uint8Array> {
-      return Promise.resolve(new Uint8Array(core.sizeOf(this.lastExec)));
-    }
-    deleteFile(path: string): Promise<void> {
-      core.deletes.push(path);
-      return Promise.resolve();
-    }
-  }
-  return { FFmpeg: FakeFFmpeg };
+// The real client transfers the buffer each write is handed, which detaches the caller's view, and
+// the real core counts an exec in flight from the moment it is called, so terminate() fails it.
+vi.mock("@ffmpeg/ffmpeg", async () => {
+  const { makeFakeCore } = await import("./helpers/fakeCore");
+  return { FFmpeg: makeFakeCore(core, { detachWrites: true, execInFlightBeforeScript: true }) };
 });
 
 vi.mock("../../src/lib/mediabunny", () => {
@@ -511,7 +473,7 @@ describe("prepareRun", () => {
   it("ends as stopped, not failed, when Stop terminates the cut", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     core.exec = () => new Promise(() => {});
     const cutting = prepareRun(run, WINDOWS, acquireWorkers(run, 1, ui), ui).catch((e: unknown) => e);
     await vi.waitFor(() => expect(core.execs).toHaveLength(1));
@@ -671,6 +633,19 @@ describe("encodeWindows", () => {
     expect(core.deletes).toEqual(["et_out_0.mp4", "et_out_0.mp4"]);
     expect(ui.log.textContent).toContain("$ ffmpeg " + core.execs[0].join(" "));
     expect(mb.disposed).toBe(2);
+  });
+
+  // ffmpeg reports an encode it gave up on by its exit code, not by rejecting; counted as a success,
+  // what it left behind was measured and shown as the encode.
+  it("fails a stretch's encode ffmpeg exits non-zero from", async () => {
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    core.exec = (args) => Promise.resolve(args.includes("snip1.mp4") ? 1 : 0);
+    await expect(encodeWindows(run, cli, cutInputs(WINDOWS), workers, ui, () => {})).rejects.toThrow(
+      /^ffmpeg exited with code 1$/,
+    );
+    expect(core.execs).toHaveLength(2);
+    expect(core.terminated).toBe(0);
   });
 
   it("encodes the cut stretches straight from the core that cut them, writing nothing again", async () => {
@@ -834,7 +809,7 @@ describe("encodeWindows", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
-    startRunUi(ui);
+    startRunUi(ui, run);
     core.exec = () => new Promise(() => {});
     const encoding = encodeWindows(run, cli, cutInputs(WINDOWS), workers, ui, () => {});
     await vi.waitFor(() => expect(core.execs).toHaveLength(1));
@@ -920,7 +895,7 @@ describe("the run's user interface", () => {
     const ui = controls();
     logLine(ui.log, "left over from last time");
 
-    const fill = startRunUi(ui);
+    const fill = startRunUi(ui, run);
 
     expect(ui.runButton.disabled).toBe(true);
     expect(ui.stopButton.style.display).toBe("");
@@ -932,11 +907,26 @@ describe("the run's user interface", () => {
     endRunUi(ui);
   });
 
+  // A square encoded again for the A/B window is such a run: the note refusing other runs meanwhile
+  // says only to wait for it, so no Stop is offered beside it either.
+  it("offers no Stop for a run that cannot be stopped", () => {
+    releaseEncoder(run);
+    const ui = controls();
+    const unstoppable = claimEncoder("Compare Quality", false, document.createElement("div"))!;
+
+    startRunUi(ui, unstoppable);
+
+    expect(ui.stopButton.style.display).toBe("none");
+    expect(ui.progress.style.display).toBe("block");
+    endRunUi(ui);
+    releaseEncoder(unstoppable);
+  });
+
   it("hands the buttons back at the end, and leaves Stop the cores of the run it is pressed on", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     await workers[0].load();
-    startRunUi(ui);
+    startRunUi(ui, run);
     ui.runButton.textContent = "Retry 1 failed";
 
     endRunUi(ui);
@@ -956,7 +946,7 @@ describe("the run's user interface", () => {
   // read in full and then answer "Stopped." without encoding anything.
   it("leaves the next run unstopped once the run Stop was pressed on has ended", () => {
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     ui.stopButton.click();
     expect(run.stopped).toBe(true);
 
@@ -973,7 +963,7 @@ describe("the run's user interface", () => {
     const ui = controls();
     const workers = acquireWorkers(run, WINDOWS.length, ui);
     await Promise.all(workers.map((worker) => worker.load()));
-    startRunUi(ui);
+    startRunUi(ui, run);
 
     ui.stopButton.click();
 
@@ -986,7 +976,7 @@ describe("the run's user interface", () => {
   it("says what failed in the note and the console, and takes the bar away", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const ui = controls();
-    startRunUi(ui);
+    startRunUi(ui, run);
     reportRunFailure(run, new Error("ffmpeg exited 1"), ui);
     expect(ui.note.textContent).toBe("Failed: ffmpeg exited 1");
     expect(ui.log.querySelector(".l.error")!.textContent).toBe("ffmpeg exited 1");

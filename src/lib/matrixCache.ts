@@ -241,8 +241,11 @@ export function openMatrixCache(options: MatrixCacheOptions = {}): MatrixCache {
         for (const record of records) {
           // Checked rather than trusted: this is a database another version of the app, or a hand
           // edited devtools session, may have been at. A square with no size in it would reach the
-          // grid as a cell with nothing to say.
-          if (!record || typeof record.b !== "number") continue;
+          // grid as a cell with nothing to say. Nor is 0 B a size: no encode comes to nothing, and
+          // earlier builds, which did not check ffmpeg's exit code, measured what it left of an
+          // encode it refused as one, which read back would stand in for an encode that never ran,
+          // and never be run again.
+          if (!record || !(typeof record.b === "number" && record.b > 0)) continue;
           found.set(record.key, { bytes: record.b, segmentSeconds: record.s ?? null, elapsedMs: record.ms ?? null });
           hits.push(record);
         }

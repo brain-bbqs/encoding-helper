@@ -431,9 +431,14 @@ async function applyCachedMeasurements(queue: MatrixCell[], checksum: string, ui
   return remaining;
 }
 
-/** Remembers what a square just measured, so a later sweep of this file need not measure it again. */
+/**
+ * Remembers what a square just measured, so a later sweep of this file need not measure it again.
+ *
+ * A square of 0 B is left out: no encode comes to nothing, so it is not a measurement to stand in
+ * for one, and the cache would not read it back as one anyway.
+ */
 function rememberMeasurement(checksum: string | null, cell: MatrixCell): void {
-  if (!checksum || cell.bytes == null) return;
+  if (!checksum || cell.bytes == null || !(cell.bytes > 0)) return;
   const key = cellCacheKey(checksum, cell);
   if (key) {
     matrixCache.writeMeasurement(key, {
@@ -567,7 +572,7 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
   const retried = new Map<MatrixCell, CellOutcome>();
   if (!fresh) for (const cell of queue) markPending(cell, retried);
   activeQueue = { run, cells: queue, retried };
-  const fill = startRunUi(ui);
+  const fill = startRunUi(ui, run);
   const repaint = (): void => renderMatrixSection(ui);
   repaint();
 
@@ -684,6 +689,8 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
       ui.progress.style.display = "none";
       return;
     }
+    // What kept the winner out of the A/B window, if anything did.
+    let winnerFailed: string | null = null;
     // A retry that did not beat what is already showing leaves the A/B window alone.
     if (best.combo.key !== matrix.selectedKey) {
       ui.note.textContent = "Loading the best reduction into the A/B window…";
@@ -693,15 +700,25 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
         // Stop pressed while the winner was being encoded again for the window: the run was
         // stopped, and says so, rather than reading as a winner the browser could not show.
         throwIfStopped(run);
-        // The sweep measured everything it was asked to; only the preview of the winner failed,
-        // which is a browser that will not decode what ffmpeg just wrote. Reporting that as the
-        // run failing would throw away a grid full of good measurements.
+        // The sweep measured everything it was asked to; only getting the winner into the window
+        // failed. Reporting that as the run failing would throw away a grid full of good
+        // measurements.
         console.error("[encoding-helper] could not show the best square:", err);
-        logLine(ui.log, "Encoded fine, but could not be shown: " + errorMessage(err), "warn");
+        // A winner whose outputs were released is encoded again first, and takes them only once
+        // that encode is through, so one still without any failed there rather than at a browser
+        // that will not decode what ffmpeg wrote.
+        const step = best.blobs
+          ? "Encoded fine, but could not be shown: "
+          : "Measured fine, but could not be encoded again for the A/B window: ";
+        winnerFailed = step + errorMessage(err);
+        logLine(ui.log, winnerFailed, "warn");
       }
     }
+    // The sweep itself finished, so its bar does. A winner that never reached the window is said
+    // under it too, beside what the grid failed or skipped: in the console alone, folded away, an
+    // empty window under a full bar read as a sweep that went through.
     finishFill(fill);
-    ui.note.textContent = sweepNote(matrixProgress(matrix.cells));
+    ui.note.textContent = [sweepNote(matrixProgress(matrix.cells)), winnerFailed].filter(Boolean).join("; ");
   } catch (err) {
     reportRunFailure(run, err, ui);
   } finally {
@@ -734,18 +751,34 @@ let selecting: EncoderRun | null = null;
  *
  * Encoding it again takes the encoder like any run, so it is taken here, before anything is
  * awaited, and a click while another run has it is refused and says why.
+ *
+ * That encode is seconds of work, so it shows as a sweep's square does: the bar fills with it over
+ * a console of its own, and ends full once the window has the square. A square still holding its
+ * outputs only loads into the window, which is over before a bar could say anything.
  */
 async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
   const run = claimEncoder("Compare Quality", false, ui.note);
   if (!run) return;
+  const fill = cell.blobs ? null : startRunUi(ui, run);
   ui.runButton.disabled = true;
+  const onProgress = fill
+    ? (fraction: number): void => {
+        fill.style.width = (fraction * 100).toFixed(1) + "%";
+        // Whatever the start or the cutting wrote there is over once the square is encoding.
+        ui.note.textContent = "";
+      }
+    : undefined;
   try {
-    await selectMatrixCell(run, cell, ui);
+    if (fill) ui.note.textContent = "Loading ffmpeg.wasm…";
+    await selectMatrixCell(run, cell, ui, onProgress);
+    if (fill) finishFill(fill);
+    // Whichever way the square got there, so what an earlier click failed with goes too.
+    ui.note.textContent = sweepNote(matrixProgress(sampledEncode.matrix.cells));
   } catch (err) {
     reportRunFailure(run, err, ui);
   } finally {
     releaseEncoder(run);
-    ui.runButton.disabled = false;
+    endRunUi(ui);
   }
 }
 
@@ -756,8 +789,16 @@ async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
  * is seconds of encoding away from the window, and a ring left on the square still showing for that
  * long reads as the click having missed rather than as work in progress; it goes back only if the
  * square never makes it, since then the old one really is what the window holds.
+ *
+ * `onProgress` follows that encode, for a click showing it as a run of its own. The sweep's winner
+ * has none: it is encoded again under a bar the sweep's squares have already filled.
  */
-async function selectMatrixCell(run: EncoderRun, cell: MatrixCell, ui: MatrixUi): Promise<void> {
+async function selectMatrixCell(
+  run: EncoderRun,
+  cell: MatrixCell,
+  ui: MatrixUi,
+  onProgress: (fraction: number) => void = () => {},
+): Promise<void> {
   const matrix = sampledEncode.matrix;
   const previousKey = matrix.selectedKey;
   matrix.selectedKey = cell.combo.key;
@@ -773,7 +814,7 @@ async function selectMatrixCell(run: EncoderRun, cell: MatrixCell, ui: MatrixUi)
       const inputs = await prepareRun(run, matrixWindows(), workers, ui);
       let bytes: number;
       try {
-        ({ blobs, bytes } = await encodeWindows(run, matrixCliState(cli, cell.combo), inputs, workers, ui, () => {}));
+        ({ blobs, bytes } = await encodeWindows(run, matrixCliState(cli, cell.combo), inputs, workers, ui, onProgress));
       } finally {
         if (holdsEncoder(run)) await dropWholeFileInput(inputs);
       }

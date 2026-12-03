@@ -18,21 +18,21 @@ import {
 } from "../../src/lib/qualityMatrix";
 import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
+import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
+import type { FakeCoreControl } from "./helpers/fakeCore";
 
-/** What the faked cores were asked to do, and what a test wants an encode to do. */
+/** What the faked cores were asked to do, and what a test wants an encode, a load, a write or a
+ * delete to do (see helpers/fakeCore). `sizeOf` is what the output of an exec comes to, so squares
+ * can differ in size and one can win. */
 const core = vi.hoisted(() => ({
   execs: [] as string[][],
   terminated: 0,
-  /** How many bytes the output of an exec comes to, so squares can differ in size and one can win. */
-  sizeOf: ((): number => 3) as (args: string[]) => number,
-  /** Stands in for the encode itself; the default finishes at once. */
-  exec: null as ((args: string[]) => Promise<void>) | null,
-  /** Stand in for a core's load, an input written to it and a file deleted from it while set, so a
-   * test can hold one part-way through. All finish at once by default. */
-  load: null as (() => Promise<void>) | null,
-  writeFile: null as ((path: string) => Promise<void>) | null,
-  deleteFile: null as ((path: string) => Promise<void>) | null,
+  sizeOf: ((): number => 3) as FakeCoreControl["sizeOf"],
+  exec: null as FakeCoreControl["exec"],
+  load: null as FakeCoreControl["load"],
+  writeFile: null as FakeCoreControl["writeFile"],
+  deleteFile: null as FakeCoreControl["deleteFile"],
 }));
 
 /** The stubbed decoder's answer for an encode's length. */
@@ -49,47 +49,11 @@ const fetchFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
 
-// ffmpeg.wasm is faked at the core alone, the way segmentRun's tests fake it: the real engine, pool
-// and run code sit between the tab and this class, so a sweep here is the sweep the page runs.
-vi.mock("@ffmpeg/ffmpeg", () => {
-  class FakeFFmpeg {
-    /** The command whose output the next read hands back. */
-    private lastExec: string[] = [];
-    /** The calls still in flight, which terminate() fails the way the real core does. */
-    private pending: ((err: Error) => void)[] = [];
-    /** Settles as `outcome` does, unless the core is terminated first. */
-    private inFlight(outcome: Promise<void>): Promise<void> {
-      return new Promise<void>((resolve, reject) => {
-        this.pending.push(reject);
-        outcome.then(resolve, reject);
-      });
-    }
-    on(): void {}
-    load(): Promise<void> {
-      return core.load ? this.inFlight(core.load()) : Promise.resolve();
-    }
-    terminate(): void {
-      core.terminated++;
-      for (const reject of this.pending) reject(new Error("called FFmpeg.terminate()"));
-      this.pending = [];
-    }
-    writeFile(path: string): Promise<void> {
-      return core.writeFile ? this.inFlight(core.writeFile(path)) : Promise.resolve();
-    }
-    /** Resolves ffmpeg's exit code, as the real core does: 0, for an encode that went through. */
-    exec(args: string[]): Promise<number> {
-      core.execs.push(args);
-      this.lastExec = args;
-      return this.inFlight(core.exec ? core.exec(args) : Promise.resolve()).then(() => 0);
-    }
-    readFile(): Promise<Uint8Array> {
-      return Promise.resolve(new Uint8Array(core.sizeOf(this.lastExec)));
-    }
-    deleteFile(path: string): Promise<void> {
-      return core.deleteFile ? this.inFlight(core.deleteFile(path)) : Promise.resolve();
-    }
-  }
-  return { FFmpeg: FakeFFmpeg };
+// ffmpeg.wasm is faked at the core alone, with the fake segmentRun's tests use: the real engine, pool
+// and run code sit between the tab and it, so a sweep here is the sweep the page runs.
+vi.mock("@ffmpeg/ffmpeg", async () => {
+  const { makeFakeCore } = await import("./helpers/fakeCore");
+  return { FFmpeg: makeFakeCore(core) };
 });
 
 // jsdom has nothing to measure an encode's length with.
@@ -282,8 +246,13 @@ function runNote(panel: HTMLElement): HTMLElement {
   return panel.querySelector<HTMLElement>(".progress-label")!;
 }
 
+/** The run's console, which a run clears as it starts and logs ffmpeg's output into. */
+function runConsole(panel: HTMLElement): HTMLDivElement {
+  return panel.querySelector<HTMLDivElement>(".log-console")!;
+}
+
 function logText(panel: HTMLElement): string {
-  return panel.querySelector(".log-console")!.textContent ?? "";
+  return runConsole(panel).textContent ?? "";
 }
 
 function stopButton(panel: HTMLElement): HTMLButtonElement {
@@ -726,7 +695,8 @@ describe("choosing a square", () => {
     settleAbLoad!.resolve();
     await flush();
     expect(square(panel, cells[1]).disabled).toBe(false);
-    expect(runNote(panel).textContent).toBe("");
+    // The grid's sweep note, and no refusal.
+    expect(runNote(panel).textContent).toBe("1 of 2 encoded, 1 failed");
   });
 
   // A square whose output was released is encoded again before the A/B window can have it, which
@@ -754,6 +724,137 @@ describe("choosing a square", () => {
     expect(cells[1].blobs).toHaveLength(1);
     await settleRun(panel);
     expect(square(panel, cells[0]).disabled).toBe(false);
+  });
+
+  // Encoding a released square again is seconds of work, so it shows as a sweep's square does: the
+  // bar fills with its progress over a console of its own, and ends full once the window has it.
+  // It still has no Stop, which the refusal it gives a run on the other tab does not offer either.
+  it("shows a released square's encode in the bar and the console, and ends it on a full bar", async () => {
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    const held = deferred<void>();
+    let say: (message: string) => void = () => {};
+    core.exec = (args, handle) => {
+      if (!args.includes("-crf")) return Promise.resolve();
+      say = handle.log;
+      return held.promise;
+    };
+    const panel = renderTab();
+    const reencode = renderReencodeTab();
+    const fill = progressBar(panel).querySelector<HTMLElement>(".fill")!;
+    logLine(runConsole(panel), "left over from the sweep");
+
+    square(panel, cells[1]).click();
+    // Read before anything is awaited: what the run says until its encode has progress to show.
+    expect(runNote(panel).textContent).toBe("Loading ffmpeg.wasm…");
+    await vi.waitFor(() => expect(encodes()).toHaveLength(1), WAIT);
+
+    expect(progressBar(panel).style.display).toBe("block");
+    expect(fill.style.width).toBe("0%");
+    expect(logText(panel)).not.toContain("left over from the sweep");
+    expect(logText(panel)).toContain("$ ffmpeg " + encodes()[0].join(" "));
+    // Half of the five seconds the grid was measured over.
+    say("frame=   75 fps=30 q=28.0 size=  64kB time=00:00:02.50 bitrate= 210kbits/s speed=1x");
+    expect(fill.style.width).toBe("50%");
+    expect(runNote(panel).textContent).toBe("");
+    expect(stopButton(panel).style.display).toBe("none");
+    reencode.runButton.click();
+    await flush();
+    expect(reencode.note.textContent).toBe(
+      "An encode is already running on the Compare Quality tab. Wait for it to finish.",
+    );
+
+    held.resolve();
+    await awaitRun(panel);
+    await settleRun(panel);
+
+    expect(progressBar(panel).style.display).toBe("block");
+    expect(fill.style.width).toBe("100%");
+    expect(fill.classList.contains("done")).toBe(true);
+    expect(runNote(panel).textContent).toBe("");
+    expect(stopButton(panel).style.display).toBe("none");
+    expect(encoderBusy()).toBe(false);
+  });
+
+  // It ends as a sweep does, on what the grid failed or skipped, rather than on nothing.
+  it("ends a released square's encode on the grid's sweep note", async () => {
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    const [failed] = makeMatrixCells(buildMatrixCombos(["medium"], ["fast"], [1], ["lanczos"]));
+    Object.assign(failed, { status: "failed", error: "x264 gave up" });
+    sampledEncode.matrix.cells = [...cells, failed];
+    const panel = renderTab();
+
+    square(panel, cells[1]).click();
+    await awaitRun(panel);
+    await settleRun(panel);
+
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
+  });
+
+  // The same encode failing reads as a sweep's run failing: what went wrong, under no bar.
+  it("says what failed when a released square cannot be encoded again, and takes the bar away", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    core.exec = (args) => (args.includes("-crf") ? Promise.reject(new Error("x264 gave up")) : Promise.resolve());
+    const panel = renderTab();
+
+    square(panel, cells[1]).click();
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+
+    expect(runNote(panel).textContent).toBe("Failed: x264 gave up");
+    expect(logText(panel)).toContain("x264 gave up");
+    expect(progressBar(panel).style.display).toBe("none");
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    expect(encoderBusy()).toBe(false);
+  });
+
+  // A square still holding its outputs only loads into the window, which is over before a bar
+  // could say anything, so the bar and console are left as the sweep left them.
+  it("starts no run for a square whose outputs are still held", async () => {
+    const cells = sweptGrid();
+    const panel = renderTab();
+    logLine(runConsole(panel), "left over from the sweep");
+    // The bar as a finished sweep leaves it: shown, full and done.
+    const fill = progressBar(panel).querySelector<HTMLDivElement>(".fill")!;
+    resetProgressFill(progressBar(panel) as HTMLDivElement, fill);
+    finishFill(fill);
+
+    square(panel, cells[1]).click();
+    await settleRun(panel);
+
+    expect(progressBar(panel).style.display).toBe("block");
+    expect(fill.style.width).toBe("100%");
+    expect(fill.classList.contains("done")).toBe(true);
+    expect(logText(panel)).toContain("left over from the sweep");
+    expect(encodes()).toEqual([]);
+  });
+
+  // It ends on the grid's sweep note too, so what an earlier click failed with does not outlast it.
+  it("ends a held square's click on the grid's sweep note after an earlier click failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    const cells = sweptGrid();
+    cells[1].blobs = null;
+    const [failed] = makeMatrixCells(buildMatrixCombos(["medium"], ["fast"], [1], ["lanczos"]));
+    Object.assign(failed, { status: "failed", error: "x264 gave up" });
+    sampledEncode.matrix.cells = [...cells, failed];
+    core.exec = (args) => Promise.resolve(args.includes("-crf") ? 1 : 0);
+    const panel = renderTab();
+    square(panel, cells[1]).click();
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+    expect(runNote(panel).textContent).toBe("Failed: ffmpeg exited with code 1");
+
+    square(panel, cells[0]).click();
+    await settleRun(panel);
+
+    expect(abLoads).toHaveLength(1);
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
   });
 
   // Only when the square never gets there is the old one still what the window holds.
@@ -812,6 +913,7 @@ describe("choosing a square", () => {
     expect(runNote(panel).textContent).toBe(
       "An encode is already running on the Reencode with FFmpeg tab. Wait for it to finish or stop it.",
     );
+    expect(progressBar(panel).style.display).toBe("none");
     expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
     expect(square(panel, cells[0]).classList.contains("selected")).toBe(true);
     expect(square(panel, cells[1]).disabled).toBe(false);
@@ -1063,6 +1165,55 @@ describe("running the sweep", () => {
     expect(cells[1].blobs).toHaveLength(1);
     expect(runNote(panel).textContent).toBe("");
     expect(runButton(panel).textContent).toBe("Run Matrix");
+  });
+
+  // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
+  // refused, often nothing, and remembered it. A square remembered at 0 B was never encoded, so it
+  // is encoded now, not read back.
+  it("encodes a square again that an earlier run remembered at 0 B", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const remembered = vi.spyOn(matrixCache, "writeMeasurement");
+    const first = renderTab();
+    await pressRun(first);
+    await settleRun(first);
+    // Ultrafast's record, as such a build left it.
+    const [ultrafastKey, measured] = remembered.mock.calls.find(([, m]) => m.bytes === 300)!;
+    matrixCache.writeMeasurement(ultrafastKey, { ...measured, bytes: 0 });
+    await matrixCache.flush();
+
+    reloadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => [c.status, c.bytes, c.fromCache])).toEqual([
+      ["done", 300, false],
+      ["done", 200, true],
+    ]);
+    expect(logText(panel)).toContain("Read 1 of 2 squares back from earlier runs of this file");
+    // Ultrafast measured, then superfast, the winner, encoded again for the A/B window.
+    expect(encodes().map((args) => args[args.indexOf("-preset") + 1])).toEqual(["ultrafast", "superfast"]);
+    await matrixCache.flush();
+    expect((await matrixCache.readMeasurements([ultrafastKey])).get(ultrafastKey)?.bytes).toBe(300);
+  });
+
+  // Nor does this build remember one, should an encode ever come to nothing.
+  it("keeps a square measured at 0 B out of the cache", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.sizeOf = (args) => (args.includes("ultrafast") ? 0 : 200);
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.bytes)).toEqual([0, 200]);
+    await matrixCache.flush();
+    expect(await storedCount("measurements")).toBe(1);
   });
 
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
@@ -1814,7 +1965,7 @@ describe("running the sweep", () => {
     expect(cell.status).toBe("done");
     expect(cell.bytes).toBe(200);
     expect(logText(panel)).toContain("Encoded fine, but could not be shown: this browser will not decode it");
-    expect(runNote(panel).textContent).toBe("");
+    expect(runNote(panel).textContent).toBe("Encoded fine, but could not be shown: this browser will not decode it");
     expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
     // The window holds nothing of this grid, so no square is marked showing and no command is offered.
     expect(sampledEncode.matrix.selectedKey).toBeNull();
@@ -1934,6 +2085,188 @@ describe("running the sweep", () => {
     );
     await matrixCache.flush();
     expect(await storedCount("measurements")).toBe(0);
+  });
+});
+
+// ffmpeg reports an encode it gave up on by its exit code rather than by rejecting. Each kind of
+// encode reports that as the failure it is, instead of saving, measuring or showing whatever ffmpeg
+// left behind; and a Stop is still a stop, whatever the encode it cut short exited with.
+describe("an encode ffmpeg exits non-zero from", () => {
+  /** Has every encode that `which` picks out exit with code 1, and the rest go through. */
+  function exitOne(which: (args: string[]) => boolean): void {
+    core.exec = (args) => Promise.resolve(which(args) ? 1 : 0);
+  }
+
+  it("marks the square failed, offers its retry, and sweeps on", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    exitOne((args) => args.includes("ultrafast"));
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => c.status)).toEqual(["failed", "done"]);
+    expect(cells[0].bytes).toBeNull();
+    expect(cells[0].error).toBe("ffmpeg exited with code 1");
+    expect(logText(panel)).toContain("high (CRF 18), ultrafast: ffmpeg exited with code 1");
+    expect(squareSub(panel, cells[0])).toBe("retry");
+    expect(runNote(panel).textContent).toBe("1 of 2 encoded, 1 failed");
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
+  });
+
+  it("says so when a released square is encoded again, and leaves the window as it was", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = makeMatrixCells(buildMatrixCombos(["high"], ["ultrafast", "superfast"], [1], ["lanczos"]));
+    for (const cell of cells) Object.assign(cell, { status: "done", bytes: 1024, blobs: null });
+    sampledEncode.matrix.cells = cells;
+    sampledEncode.matrix.selectedKey = cells[0].combo.key;
+    exitOne((args) => args.includes("-crf"));
+    const panel = renderTab();
+
+    square(panel, cells[1]).click();
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+
+    expect(abLoads).toHaveLength(0);
+    expect(runNote(panel).textContent).toBe("Failed: ffmpeg exited with code 1");
+    expect(logText(panel)).toContain("ffmpeg exited with code 1");
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    expect(cells[1].blobs).toBeNull();
+  });
+
+  // A repeat sweep reads every square back from the cache, so the winner is encoded again for the
+  // A/B window. That encode failing still leaves a grid of good measurements under a full bar, and
+  // the note and console say it was the encode that failed, not the window showing one that went
+  // through.
+  it("keeps a repeat sweep's grid when its winner cannot be encoded again, and says that step failed", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const first = renderTab();
+    await pressRun(first);
+    await settleRun(first);
+    await matrixCache.flush();
+
+    reloadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    exitOne((args) => args.includes("-crf"));
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(encodes()).toHaveLength(1);
+    expect(logText(panel)).toContain(
+      "Measured fine, but could not be encoded again for the A/B window: ffmpeg exited with code 1",
+    );
+    expect(logText(panel)).not.toContain("Encoded fine");
+    expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["done", "done"]);
+    expect(runNote(panel).textContent).toBe(
+      "Measured fine, but could not be encoded again for the A/B window: ffmpeg exited with code 1",
+    );
+    expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
+    expect(sampledEncode.matrix.selectedKey).toBeNull();
+    expect(abLoads).toHaveLength(1);
+    expect(error).toHaveBeenCalledOnce();
+  });
+
+  // Beside what the grid failed or skipped, when there is any.
+  it("says that step failed after what the sweep failed", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const first = renderTab();
+    await pressRun(first);
+    await settleRun(first);
+    await matrixCache.flush();
+
+    // The two squares measured above are read back, and the new one fails as the winner does.
+    reloadClip();
+    sweepOf(["ultrafast", "superfast", "veryfast"]);
+    exitOne((args) => args.includes("-crf"));
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["done", "done", "failed"]);
+    expect(runNote(panel).textContent).toBe(
+      "2 of 3 encoded, 1 failed; Measured fine, but could not be encoded again for the A/B window: ffmpeg exited with code 1",
+    );
+    expect(progressBar(panel).querySelector(".fill")!.classList.contains("done")).toBe(true);
+  });
+
+  it("fails the Reencode tab's sample run, and shows nothing in the A/B window", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    exitOne((args) => args.includes("-crf"));
+    renderTab();
+    const reencode = renderReencodeTab();
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(abLoads).toHaveLength(0);
+    expect(reencode.note.textContent).toBe("Failed: ffmpeg exited with code 1");
+  });
+
+  it("fails the whole-file encode, and saves nothing", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    exitOne(isWholeFile);
+    renderTab();
+    const reencode = renderReencodeTab();
+
+    reencode.wholeFileButton.click();
+    await vi.waitFor(() => expect(reencode.wholeFileButton.disabled).toBe(false), WAIT);
+
+    expect(core.execs.filter(isWholeFile)).toHaveLength(1);
+    expect(reencode.wholeFileNote.textContent).toBe("Failed: ffmpeg exited with code 1");
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expect(state.reencodeResult).toBeNull();
+  });
+
+  // Stop lands as ffmpeg exits: the run was stopped, and says that, rather than reporting the exit.
+  it("ends a sweep Stop landed in as stopped, not as a failed square", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+    core.exec = (args) => {
+      if (!args.includes("-crf")) return Promise.resolve();
+      stopButton(panel).click();
+      return Promise.resolve(1);
+    };
+
+    await pressRun(panel);
+
+    const cells = sampledEncode.matrix.cells;
+    expect(cells.map((c) => c.status)).toEqual(["skipped", "skipped"]);
+    expect(cells[0].error).toBeNull();
+    expect(runNote(panel).textContent).toBe("Stopped: 0 of 2 encoded");
+    expect(logText(panel)).not.toContain("exited with code");
+  });
+
+  it("ends a sample run Stop landed in as stopped, not as failed", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    renderTab();
+    const reencode = renderReencodeTab();
+    core.exec = (args) => {
+      if (!args.includes("-crf")) return Promise.resolve();
+      reencode.stopButton.click();
+      return Promise.resolve(1);
+    };
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(reencode.note.textContent).toBe("Stopped.");
+    expect(error).not.toHaveBeenCalled();
   });
 });
 

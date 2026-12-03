@@ -17,6 +17,8 @@ type ProgressEvent = { progress: number };
 const core = vi.hoisted(() => ({
   writes: [] as string[],
   execs: [] as string[][],
+  /** How many outputs were read back out of the core. */
+  reads: 0,
   files: new Set<string>(),
   /** The callbacks the engine hung on the most recent core, for a test to fire as the core would. */
   onLog: null as ((ev: LogEvent) => void) | null,
@@ -90,6 +92,7 @@ vi.mock("@ffmpeg/ffmpeg", () => {
       return Promise.resolve(core.exitCode);
     }
     readFile(): Promise<Uint8Array> {
+      core.reads++;
       // A view into a larger buffer, as the real client may hand back: only a copy owns exactly its bytes.
       return Promise.resolve(new Uint8Array([9, 1, 2, 3, 9]).subarray(1, 4));
     }
@@ -176,12 +179,22 @@ describe("the core's virtual filesystem", () => {
     await runFfmpegEncode(ARGS, "in.mp4", new Uint8Array([1, 2, 3, 4]), "out.mp4");
     expect(core.files.size).toBe(0);
   });
+
+  // The whole-file encode: one ffmpeg gave up on is a failure, not an output to save.
+  it("fails a one-shot encode ffmpeg exits non-zero from, and still drops both files", async () => {
+    core.exitCode = 1;
+    await expect(runFfmpegEncode(ARGS, "in.mp4", new Uint8Array([1, 2, 3, 4]), "out.mp4")).rejects.toThrow(
+      /^ffmpeg exited with code 1$/,
+    );
+    expect(core.files.size).toBe(0);
+  });
 });
 
 /** Puts the fake core back the way a test expects to find it. */
 function resetCore(): void {
   core.writes = [];
   core.execs = [];
+  core.reads = 0;
   core.files.clear();
   core.onLog = null;
   core.onProgress = null;
@@ -377,6 +390,25 @@ describe("a pooled core", () => {
     expect(worker.has("in.mp4")).toBe(true);
   });
 
+  // The same for a run whose output is read back: what ffmpeg left of an encode it gave up on
+  // part-way is not the encode, and read back it was saved or measured as if it were.
+  it("fails a run ffmpeg exits non-zero from, reading nothing back and keeping nothing of its output", async () => {
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    core.exitCode = 1;
+    await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow(/^ffmpeg exited with code 1$/);
+    expect(core.reads).toBe(0);
+    expect(core.files.has("out.mp4")).toBe(false);
+    // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
+    expect(core.terminated).toBe(0);
+    expect(worker.has("in.mp4")).toBe(true);
+    core.exitCode = 0;
+    const { data } = await worker.run(ARGS, "out.mp4");
+    expect(Array.from(data)).toEqual([1, 2, 3]);
+    expect(core.reads).toBe(1);
+    expect(core.built).toBe(1);
+  });
+
   // Blob wants a plain ArrayBuffer-backed view; a view sharing the core's buffer would drag the rest of it along.
   it("reads back a copy that owns a plain ArrayBuffer", async () => {
     const worker = createFfmpegWorker(1);
@@ -428,6 +460,29 @@ describe("a pooled core", () => {
     );
     expect(worker.has("out.mp4")).toBe(false);
     expect(core.terminated).toBe(1);
+  });
+
+  // Either crash leaves the same two things to say: the command is not to blame, and the core has
+  // been replaced.
+  it("ends both crash messages with the same two sentences", async () => {
+    const remainder =
+      "The command itself is sound: run it outside the browser for the exact result. " +
+      "The encoder has been reset, so the next run starts from a fresh core.";
+    const messages: string[] = [];
+    for (const raw of ["Aborted()", "RuntimeError: memory access out of bounds"]) {
+      core.execError = new Error(raw);
+      messages.push(
+        await createFfmpegWorker(1)
+          .run(ARGS, "out.mp4")
+          .then(
+            () => "resolved",
+            (err: Error) => err.message,
+          ),
+      );
+    }
+    expect(messages.map((message) => message.endsWith(`. ${remainder}`))).toEqual([true, true]);
+    expect(messages[0]).toMatch(/^ffmpeg\.wasm crashed part-way through/);
+    expect(messages[1]).toMatch(/^ffmpeg\.wasm ran out of memory/);
   });
 
   // ffmpeg's own words are the useful part of an ordinary failure; nothing is added to them.
