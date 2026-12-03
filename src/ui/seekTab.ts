@@ -6,7 +6,7 @@
 import { errorMessage } from "@brain-bbqs/utils";
 import { button, h, svgEl } from "@brain-bbqs/ui";
 import { badgeEl, dataTable, factGrid, fold, section, teachBox } from "../lib/dom";
-import { GOP_TEACH, SEEK_TEST_INTRO } from "../lib/explainers";
+import { GOP_TEACH, gopRunNote, SEEK_TEST_INTRO } from "../lib/explainers";
 import { FALLBACK_FPS, fmtMs, NO_VALUE } from "../lib/format";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { nearestKeyframeAtOrBefore } from "../lib/mp4boxParser";
@@ -82,7 +82,11 @@ export function renderGopStructure(panel: HTMLElement): void {
   bWrap.append(badgeEl(bFramesBadge()));
   sec.append(bWrap);
 
-  if (gop.length > 1) sec.append(renderGopHistogram(gop));
+  if (gop.length > 1) {
+    sec.append(renderGopHistogram(gop));
+    const note = gopHistogramNote(gop.length);
+    if (note) sec.append(h("div", "progress-label", note));
+  }
   // What a GOP is, under this file's own: the card leads with the measurement, like the others.
   sec.append(teachBox(GOP_TEACH, "🔑"));
 
@@ -188,21 +192,71 @@ async function runSeekingTest(
 export const HIST_HEIGHT_PX = 90;
 export const HIST_MIN_BAR_PX = 2;
 
+/** The gap between each two bars of the histogram, in px; the `.hist` rule in both stylesheets
+ * gives the same figure. */
+export const HIST_BAR_GAP_PX = 2;
+
+/**
+ * The most bars the histogram draws. The bars share the row with HIST_BAR_GAP_PX between each two,
+ * so N bars in a row W px wide are (W - HIST_BAR_GAP_PX × (N - 1)) / N px each, and from a few
+ * hundred GOPs they have no width left at all. The narrowest the row is drawn, as measured in
+ * Chromium at a 375px viewport, is 251px in the Full Analysis preview (269px on the Inspect card,
+ * 317px in the saved document), where sixty bars are still about 2.2px each.
+ */
+export const MAX_GOP_BARS = 60;
+
+/** How many consecutive GOPs each bar of the histogram stands for: one, until there are more GOPs
+ * than bars. */
+function gopsPerBar(gopCount: number): number {
+  return Math.max(1, Math.ceil(gopCount / MAX_GOP_BARS));
+}
+
+/**
+ * What the histogram's bars stand for, when it is not one GOP each; null when it is. Exported for
+ * the Full Analysis document, which adds it to the histogram's caption.
+ */
+export function gopHistogramNote(gopCount: number): string | null {
+  const perBar = gopsPerBar(gopCount);
+  return perBar > 1 ? gopRunNote(perBar, gopCount % perBar !== 0) : null;
+}
+
+/** A bar's hover text: its GOP's length, or for a run of them, which GOPs and the lengths among them. */
+function gopBarTitle(
+  first: number,
+  count: number,
+  { min, max }: { min: number; max: number },
+  merged: boolean,
+): string {
+  // A range always ends above one frame, so only a single length can be one frame.
+  const frames = (min === max ? String(max) : `${min}–${max}`) + (max === 1 ? " frame" : " frames");
+  if (!merged) return frames;
+  const from = (first + 1).toLocaleString();
+  const to = (first + count).toLocaleString();
+  return (count === 1 ? `GOP ${from}` : `GOPs ${from}–${to}`) + ": " + frames;
+}
+
 /**
  * One bar per keyframe interval, tall ones (over 1.5× the average) called out in the warning color
- * since those are the spans a seek lands furthest from a keyframe in. Exported for the Full
- * Analysis document; callers skip it below two intervals, where there is no distribution to show.
+ * since those are the spans a seek lands furthest from a keyframe in. Past MAX_GOP_BARS intervals,
+ * one bar per run of consecutive intervals instead, all runs the same length but the last, each
+ * drawn and called out by its longest so that an outlier still shows rather than being averaged
+ * into its neighbours. Exported for the Full Analysis document; callers skip it below two
+ * intervals, where there is no distribution to show.
  */
 export function renderGopHistogram(gopLengths: number[]): HTMLDivElement {
   const avgGop = gopLengths.reduce((a, b) => a + b, 0) / gopLengths.length;
   const maxLen = gopRange(gopLengths)?.max ?? 0;
+  const perBar = gopsPerBar(gopLengths.length);
   const hist = h("div", "hist");
-  gopLengths.forEach((len) => {
-    const bar = h("div", "bar" + (len > avgGop * 1.5 ? " tall" : ""));
-    bar.style.height = Math.max(HIST_MIN_BAR_PX, (len / maxLen) * HIST_HEIGHT_PX) + "px";
-    bar.title = len + " frames";
+  for (let first = 0; first < gopLengths.length; first += perBar) {
+    const run = gopLengths.slice(first, first + perBar);
+    // A run is never empty: it starts inside the list.
+    const range = gopRange(run)!;
+    const bar = h("div", "bar" + (range.max > avgGop * 1.5 ? " tall" : ""));
+    bar.style.height = Math.max(HIST_MIN_BAR_PX, (range.max / maxLen) * HIST_HEIGHT_PX) + "px";
+    bar.title = gopBarTitle(first, run.length, range, perBar > 1);
     hist.append(bar);
-  });
+  }
   return hist;
 }
 

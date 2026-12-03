@@ -1,10 +1,16 @@
 # Changelog
 
-## 1.5.24
+## 1.5.25
 
 #### 🐛 Bug Fix
 
 - Whole-file encodes keep their full bar, re-encoding a clicked Compare square shows progress, and encodes now show as failed when ffmpeg exits with an error ([#99](https://github.com/brain-bbqs/encoding-helper/pull/99))
+
+## 1.5.24
+
+#### 🐛 Bug Fix
+
+- The GOP histogram no longer goes blank for files with hundreds of GOPs: past 60, each bar covers a run of them and shows the longest ([#98](https://github.com/brain-bbqs/encoding-helper/pull/98))
 
 ## 1.5.23
 
