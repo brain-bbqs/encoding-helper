@@ -398,9 +398,13 @@ demo gop yes bframes8 mp4 \
 
 # --- Bitrate behaviour -------------------------------------------------------
 
+# CBR holds its rate across the 1600k (2-second) buffer, not within every
+# second, so the Inspect tab's one-second windows still ripple: on the source
+# recording the busiest is about 1.6x the average, past the 2% the tab allows
+# before it takes a declared constant rate as borne out and drops the plot.
 demo bitrate yes cbr800k mp4 \
   "Constant bitrate: 800 kb/s CBR" \
-  "True CBR with HRD signalling: the encoder spends 800 kb/s whether the scene needs it or not. The bitrate-over-time plot flattens; compare its declared rate against the CRF-driven reference." \
+  "True CBR with HRD signalling: the encoder spends 800 kb/s whether the scene needs it or not, holding that rate across its 2-second buffer rather than within every second. So the bitrate-over-time plot ripples around 800 kb/s instead of lying flat, and swings far less than the CRF-driven reference's." \
   -- -i "$SRC" $STRIP -c:v libx264 -preset veryfast -b:v 800k -minrate 800k -maxrate 800k -bufsize 1600k -x264-params nal-hrd=cbr:force-cfr=1 -pix_fmt yuv420p -g 90 $AAC96K $FS
 
 demo bitrate yes starved150k mp4 \
