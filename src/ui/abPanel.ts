@@ -525,11 +525,11 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   // the first stretch. Scrubbing and the segment buttons draw through here as playback does, so a
   // paused frame is read at its start too and the two panes agree on it.
   //
-  // The frames are the encode's, at its own rate (see AbSegment.frameSeconds), which is the
-  // source's unless the run set one of its own. When they differ, the encoded side is the one being
-  // judged, so each of its frames is shown once and the original is read at the same instants,
-  // passing over the source frames the encode dropped (or showing one twice where the encode
-  // repeated it).
+  // The frames are the encode's, at the rate its own packets were written at (see
+  // AbSegment.frameSeconds), which need not be the source's. When they differ, the encoded side is
+  // the one being judged, so each of its frames is shown once and the original is read at the same
+  // instants, passing over the source frames the encode dropped (or showing one twice where the
+  // encode repeated it).
   const drawAt = async (relT: number): Promise<void> => {
     if (!sampledEncode.originalSink) return;
     // Never out of range: nothing is drawn until a load has put at least one stretch in the window.
