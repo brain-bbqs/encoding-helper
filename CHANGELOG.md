@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.27
+
+#### 🐛 Bug Fix
+
+- Side-by-Side no longer repeats or skips frames, keeps both panes on one frame, ends segments at their last video frame, and its segment buttons no longer get stuck ([#103](https://github.com/brain-bbqs/encoding-helper/pull/103))
+
 ## 1.5.26
 
 #### 🐛 Bug Fix

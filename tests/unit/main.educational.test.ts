@@ -62,8 +62,12 @@ vi.mock("@ffmpeg/ffmpeg", () => {
 });
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
-    getPrimaryVideoTrack(): Promise<{ canDecode: () => Promise<boolean> }> {
-      return Promise.resolve({ canDecode: () => Promise.resolve(true) });
+    getPrimaryVideoTrack(): Promise<object> {
+      return Promise.resolve({
+        canDecode: () => Promise.resolve(true),
+        computeDuration: () => Promise.resolve(1.9),
+        computePacketStats: () => Promise.resolve({ packetCount: 57, averagePacketRate: 30, averageBitrate: 0 }),
+      });
     }
     computeDuration(): Promise<number> {
       return Promise.resolve(1.9);

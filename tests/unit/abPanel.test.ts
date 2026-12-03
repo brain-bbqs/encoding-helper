@@ -14,8 +14,15 @@ let openedInputs = 0;
 let refuseInput = -1;
 /** The Input whose track the stub says the browser cannot decode. */
 let undecodableInput = -1;
-/** How long the stub says every stretch runs. */
+/** How long the stub says every stretch runs: its file's duration, which is its longest track's. */
 let stretchSeconds = 1;
+/** How long the stub says every stretch's video track runs, when that is short of `stretchSeconds`:
+ * audio copied alongside can run on past the last video frame. */
+let videoSeconds: number | null = null;
+/** The frame rate the stub's packet stats give every stretch's video track, as mediabunny measures
+ * one (its packets over the seconds they span, and 0 only when it counted none); null stands in for
+ * stats that cannot be read. */
+let encodedRate: number | null = 30;
 /** Called as each stretch is opened, for a test to act while a load is part-way through. */
 let onOpen: (() => void) | null = null;
 
@@ -36,10 +43,22 @@ const frameRequests: { track: unknown; seconds: number; sink: unknown }[] = [];
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
     id = openedInputs++;
-    async getPrimaryVideoTrack(): Promise<{ canDecode: () => Promise<boolean> } | null> {
+    async getPrimaryVideoTrack(): Promise<{
+      canDecode: () => Promise<boolean>;
+      computeDuration: () => Promise<number>;
+      computePacketStats: () => Promise<{ packetCount: number; averagePacketRate: number; averageBitrate: number }>;
+    } | null> {
       onOpen?.();
       const decodable = this.id !== undecodableInput;
-      return this.id === refuseInput ? null : { canDecode: async () => decodable };
+      if (this.id === refuseInput) return null;
+      return {
+        canDecode: async () => decodable,
+        computeDuration: async () => videoSeconds ?? stretchSeconds,
+        computePacketStats: async () => {
+          if (encodedRate === null) throw new Error("no packets to read");
+          return { packetCount: encodedRate ? 30 : 0, averagePacketRate: encodedRate, averageBitrate: 0 };
+        },
+      };
     }
     async computeDuration(): Promise<number> {
       return stretchSeconds;
@@ -102,10 +121,10 @@ async function load(host: HTMLDivElement): Promise<void> {
   await loadEncodedIntoAB(encodedStretches(1), SETTINGS, VIDEO_TRACK, host, totalsFor(1));
 }
 
-/** A run of `count` one-second stretches, spread a few seconds apart the way the sampler places
- * them, loaded into `host`. */
+/** A run of `count` stretches, spread a few seconds apart the way the sampler places them, loaded
+ * into `host`. Each window is as long as the stub's file, as a run measures it: its longest track. */
 async function loadSampled(host: HTMLDivElement, count: number): Promise<void> {
-  const windows = Array.from({ length: count }, (_, i) => ({ startSeconds: i * 4, seconds: 1 }));
+  const windows = Array.from({ length: count }, (_, i) => ({ startSeconds: i * 4, seconds: stretchSeconds }));
   await loadEncodedIntoAB(encodedStretches(count), SETTINGS, VIDEO_TRACK, host, { bytes: 4096, windows });
 }
 
@@ -181,6 +200,29 @@ function scrubTo(host: HTMLDivElement, value: number): void {
   scrub.dispatchEvent(new Event("input"));
 }
 
+/**
+ * Has every range input keep its value on its step, as a browser does: Chromium reads a 0 to 1000
+ * slider with the default step of 1, set to 333.333, back as 333. jsdom keeps whatever it is given.
+ */
+function roundRangesToStep(): void {
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  vi.spyOn(HTMLInputElement.prototype, "value", "set").mockImplementation(function (
+    this: HTMLInputElement,
+    value: string,
+  ) {
+    if (this.type !== "range" || this.step === "any") return set.call(this, value);
+    const min = Number(this.min || 0);
+    const step = Number(this.step || 1);
+    set.call(this, String(min + Math.round((Number(value) - min) / step) * step));
+  });
+}
+
+/** The buttons that step back and forward a stretch. */
+function segmentButtons(host: HTMLDivElement): [HTMLButtonElement, HTMLButtonElement] {
+  const [prev, next] = host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button");
+  return [prev, next];
+}
+
 /** The frames asked of the original's sink and of the stretches' sinks, as seconds into each. */
 function requestedSeconds(): { original: number[]; encoded: number[] } {
   return {
@@ -190,22 +232,81 @@ function requestedSeconds(): { original: number[]; encoded: number[] } {
 }
 
 /**
- * The frames asked of the stretches' sinks, as `[stretch, frame]`, for an encode at `rate` frames a
- * second.
+ * How ffmpeg's mp4 muxer times a video track at each frame rate these tests play at: the track's
+ * timescale (ticks a second) and how many ticks apart its frames start.
  *
- * Read the way the sink under the panel would read them: a stretch's frames start at its own 0 and
- * a frame apart, and mediabunny hands back the last frame starting at or before the time asked for,
- * so the frame is the seconds into the stretch times the rate, rounded down. Nudged by a millionth
- * of a frame first, since mediabunny rounds away the floating-point dust that can leave a whole
- * number of frames a hair under itself.
+ * Read off real encodes with ffprobe (the video stream's `time_base` and its packets' `duration`),
+ * made with the app's own arguments: the muxer doubles the encoder's 1/rate time base until it
+ * reaches 10000 ticks a second, so 30 fps is 15360 ticks with frames 512 apart, while the NTSC rates
+ * keep the 30000 and 60000 of their own 1001ths.
+ */
+const MP4_TIMING = new Map<number, { timescale: number; frameTicks: number }>([
+  [10, { timescale: 10240, frameTicks: 1024 }],
+  [15, { timescale: 15360, frameTicks: 1024 }],
+  [24, { timescale: 12288, frameTicks: 512 }],
+  [25, { timescale: 12800, frameTicks: 512 }],
+  [30, { timescale: 15360, frameTicks: 512 }],
+  [50, { timescale: 12800, frameTicks: 256 }],
+  [60, { timescale: 15360, frameTicks: 256 }],
+  [30000 / 1001, { timescale: 30000, frameTicks: 1001 }],
+  [60000 / 1001, { timescale: 60000, frameTicks: 1001 }],
+  // What ffmpeg made of -r 7.50215543098854, the nearest it could get with numbers under a million.
+  [938017 / 125033, { timescale: 938017, frameTicks: 125033 }],
+]);
+
+/** mediabunny's own `roundIfAlmostInteger` (in its misc.js, which the package does not export),
+ * copied as it is: a count of ticks within ten ulps of a whole one is taken as that whole one, and
+ * anything further off is left as it is. */
+function roundIfAlmostInteger(value: number): number {
+  const rounded = Math.round(value);
+  return Math.abs(value / rounded - 1) < 10 * Number.EPSILON ? rounded : value;
+}
+
+/**
+ * The frame mediabunny hands back for `seconds` into a track at `rate` frames a second, or -1 for
+ * none: the seconds turned into the track's ticks with mediabunny's own rounding, then the last
+ * frame starting at or before them, as its mp4 demuxer looks a timestamp up. Asked past the track's
+ * last frame (`frames` of them, when given), it hands back the last one.
+ *
+ * Rounding only within ten ulps is what lets a time a hair short of a frame's start, by more than
+ * floating point's own dust, read as the frame before.
+ */
+function mediabunnyFrame(seconds: number, rate: number, frames = Infinity): number {
+  const timing = MP4_TIMING.get(rate);
+  if (!timing) throw new Error(`No mp4 timing for ${rate} fps: add it, read off an encode with ffprobe`);
+  const ticks = roundIfAlmostInteger(seconds * timing.timescale);
+  let frame = Math.floor(ticks / timing.frameTicks);
+  // Settled against the ticks themselves, since the division can round across a whole number.
+  while (frame * timing.frameTicks > ticks) frame--;
+  while ((frame + 1) * timing.frameTicks <= ticks) frame++;
+  return Math.max(-1, Math.min(frame, frames - 1));
+}
+
+/** How many frames start inside `seconds` of a track at `rate`, as the muxer laid them out. */
+function framesIn(seconds: number, rate: number): number {
+  const timing = MP4_TIMING.get(rate)!;
+  return Math.ceil(roundIfAlmostInteger(seconds * timing.timescale) / timing.frameTicks);
+}
+
+/**
+ * The frames asked of the stretches' sinks, as `[stretch, frame]`, for an encode at `rate` frames a
+ * second whose stretches' video runs as long as the stub says: each read the way mediabunny would
+ * read it (see `mediabunnyFrame`).
  */
 function encodedFrames(rate: number): [number, number][] {
+  const frames = framesIn(videoSeconds ?? stretchSeconds, rate);
   return frameRequests
     .filter((r) => r.track !== state.videoTrack)
     .map((r) => [
       sampledEncode.abSegments.findIndex((seg) => seg.sink === r.sink),
-      Math.floor(r.seconds * rate + 1e-6),
+      mediabunnyFrame(r.seconds, rate, frames),
     ]);
+}
+
+/** The source frames asked of the original's sink, for a source at `rate` frames a second, each
+ * read the way mediabunny would read it. */
+function originalFrames(rate: number): number[] {
+  return requestedSeconds().original.map((seconds) => mediabunnyFrame(seconds, rate));
 }
 
 /** `[stretch, frame]` for each of a stretch's frames from `first` to `last`, in order. */
@@ -233,6 +334,8 @@ beforeEach(() => {
   refuseInput = -1;
   undecodableInput = -1;
   stretchSeconds = 1;
+  videoSeconds = null;
+  encodedRate = 30;
   onOpen = null;
   frameAt = async () => null;
   frameRequests.length = 0;
@@ -367,6 +470,24 @@ describe("loadEncodedIntoAB", () => {
     expect(reelLabels(host)).toEqual(["0:00", "0:04", "0:08", "0:09"]);
   });
 
+  // The panes show the video alone, so the reel is made of it: audio running on past each stretch's
+  // last video frame adds nothing to the bar to scrub over. The size figures still go by the run's
+  // windows.
+  it("makes the reel as long as the stretches' video, not their audio", async () => {
+    stretchSeconds = 1.024;
+    videoSeconds = 1;
+    const host = hostSection();
+    await loadSampled(host, 3);
+    const bands = [...host.querySelectorAll<HTMLElement>(".compare-reel-seg")];
+    expect(bands.map((b) => b.style.left)).toEqual(["0%", "33.333%", "66.667%"]);
+    expect(bands.map((b) => b.style.width)).toEqual(Array(3).fill("calc(33.333% - 2px)"));
+    scrubTo(host, 1000);
+    expect(progressLabel(host)).toBe("3.00s");
+    scrubTo(host, 500);
+    expect(currentBand(host)).toBe(1);
+    expect(encodedFrames(30).at(-1)).toEqual([1, 15]);
+  });
+
   // Past about six the times stop being read and start being a smear, so the boundaries between
   // the labelled ones are ticks alone.
   it("labels about six of the boundaries however many stretches a run sampled", async () => {
@@ -380,7 +501,7 @@ describe("loadEncodedIntoAB", () => {
   it("lights the band the playhead is in and steps between them, wrapping either way", async () => {
     const host = hostSection();
     await loadSampled(host, 3);
-    const [prev, next] = Array.from(host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button"));
+    const [prev, next] = segmentButtons(host);
     expect(prev.getAttribute("aria-label")).toBe("Jump to the previous sampled segment");
     expect(next.getAttribute("aria-label")).toBe("Jump to the next sampled segment");
     expect(currentBand(host)).toBe(0);
@@ -392,6 +513,25 @@ describe("loadEncodedIntoAB", () => {
     expect(currentBand(host)).toBe(0);
     prev.click();
     expect(currentBand(host)).toBe(2);
+  });
+
+  // The second stretch of three starts 333.33 thousandths along the bar, which the slider keeps as
+  // 333, in the first. Read back off the slider, Next from there went to the second again, and Prev
+  // went round to the third.
+  it("steps from the stretch on screen when the slider keeps to whole thousandths", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    await loadSampled(host, 3);
+    const [prev, next] = segmentButtons(host);
+    const lit: number[] = [];
+    for (let i = 0; i < 3; i++) {
+      next.click();
+      lit.push(currentBand(host));
+    }
+    expect(lit).toEqual([1, 2, 0]);
+    next.click();
+    prev.click();
+    expect(currentBand(host)).toBe(0);
   });
 
   it("scrubs across the whole reel rather than one stretch of it", async () => {
@@ -501,13 +641,29 @@ describe("the panes", () => {
   });
 
   // A sink asked for the very end of its stretch has no frame to give, so the reel's last
-  // thousandth stops a hair short of it.
+  // thousandth stops a hair short of it, in the last stretch's last frame, which both sides are read
+  // at the start of.
   it("stops a hair short of the end of the last stretch", async () => {
     const host = hostSection();
     await loadSampled(host, 2);
     frameRequests.length = 0;
     scrubTo(host, 1000);
-    expect(requestedSeconds()).toEqual({ original: [4.999], encoded: [0.999] });
+    expect(encodedFrames(30)).toEqual([[1, 29]]);
+    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30], encoded: [29 / 30] });
+  });
+
+  // 700 thousandths of the three-second reel come to a hair under 2.1s, which is a hair under the
+  // start of the third stretch's fourth frame by more than mediabunny rounds away: asked for as it
+  // is, the encoded side would show the frame before while the original, read 8s further on where
+  // the rounding comes out the other way, showed this one.
+  it("draws the frame a slider position a hair short of a frame's start is in, on both sides", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    frameRequests.length = 0;
+    scrubTo(host, 700);
+    expect(encodedFrames(30)).toEqual([[2, 3]]);
+    // Cut from 8s into the 30 fps source, so its fourth frame there is the source's frame 243.
+    expect(originalFrames(30)).toEqual([243]);
   });
 
   it("draws each decoded frame onto its pane at the frame's own size", async () => {
@@ -669,6 +825,22 @@ describe("a downscaled encode", () => {
     await loadEncodedIntoAB(encodedStretches(1), DOWNSCALED, VIDEO_TRACK, again, totalsFor(1));
     expect(again.querySelector<HTMLSelectElement>("#etUpscaleView")!.value).toBe("smooth");
   });
+
+  // Not the frame the slider reads back as, which a browser keeps to a whole thousandth of the reel:
+  // at the second of three stretches, that is a frame of the first.
+  it("redraws the frame a segment button jumped to when the view is switched", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    const windows = [0, 4, 8].map((startSeconds) => ({ startSeconds, seconds: 1 }));
+    await loadEncodedIntoAB(encodedStretches(3), DOWNSCALED, VIDEO_TRACK, host, { bytes: 4096, windows });
+    segmentButtons(host)[1].click();
+    frameRequests.length = 0;
+    const select = host.querySelector<HTMLSelectElement>("#etUpscaleView")!;
+    select.value = "smooth";
+    select.dispatchEvent(new Event("change"));
+    expect(encodedFrames(30)).toEqual([[1, 0]]);
+    expect(requestedSeconds().original).toEqual([4]);
+  });
 });
 
 // Fewer frames is a change the panes alone do not show, and the comparison is not like for like
@@ -812,10 +984,11 @@ describe("playback", () => {
     expect(frameRequests).toHaveLength(drawn);
   });
 
-  // A rate other than the fixture's 30, so a pace that ignored the track's own would show.
-  it("paces a 10 fps track a tenth of a second a frame", async () => {
+  // A rate other than the fixture's 30, so a pace that ignored the encode's own would show.
+  it("paces an encode at 10 fps a tenth of a second a frame", async () => {
+    encodedRate = 10;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, host, totalsFor(1));
+    await load(host);
     frameRequests.length = 0;
     playButton(host).click();
     await vi.advanceTimersByTimeAsync(250);
@@ -826,8 +999,9 @@ describe("playback", () => {
   // 0.9999999999999998), which had the loop ask for the frame it had just drawn over and over with
   // no wait. At 10 fps a frame is a whole number of milliseconds, which the fake timers keep to.
   it("steps one frame at a time from a playhead parked at half a second", async () => {
+    encodedRate = 10;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, host, totalsFor(1));
+    await load(host);
     scrubTo(host, 500);
     frameRequests.length = 0;
     const play = playButton(host);
@@ -839,7 +1013,7 @@ describe("playback", () => {
     };
     play.click();
     await vi.advanceTimersByTimeAsync(300);
-    expect(requestedSeconds().encoded).toEqual([0.5, 0.6, 0.7, 0.8]);
+    expect(encodedFrames(10)).toEqual(framesOf(0, 5, 8));
   });
 
   it("asks for each frame once at 30 fps, whose frame time is not a whole number of milliseconds", async () => {
@@ -855,8 +1029,7 @@ describe("playback", () => {
     play.click();
     // A frame is 33.3 ms; four of them land inside 101 ms.
     await vi.advanceTimersByTimeAsync(101);
-    const frames = requestedSeconds().encoded.map((t) => Math.floor(t * 30 + 1e-6));
-    expect(frames).toEqual([15, 16, 17, 18]);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 15, 18));
   });
 
   // Each playhead is parked just short of the end of a frame. Wakes timed from there would each sit
@@ -869,8 +1042,9 @@ describe("playback", () => {
     { at: "30 fps from 0.033s", rate: 30, seconds: 1, scrub: 33, first: 0, last: 12 },
   ])("asks for each frame once and in order at $at", async ({ rate, seconds, scrub, first, last }) => {
     stretchSeconds = seconds;
+    encodedRate = rate;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: rate }, host, totalsFor(1));
+    await load(host);
     scrubTo(host, scrub);
     frameRequests.length = 0;
     playButton(host).click();
@@ -930,12 +1104,32 @@ describe("playback", () => {
     expect(encodedFrames(30)).toEqual([...framesOf(0, 27, 29), ...framesOf(1, 0, 1)]);
   });
 
+  // The audio copied alongside by default can run up to an AAC frame past the last video frame, and
+  // the file's duration is its longest track's: here 1.024s against 30 frames of video. Run to the
+  // file's end, a stretch asked for its last frame a second time past the video's end, and the
+  // original was read a source frame past the cut.
+  it("ends each stretch at its last video frame when its audio runs on past it", async () => {
+    stretchSeconds = 1.024;
+    videoSeconds = 1;
+    const host = hostSection();
+    await loadSampled(host, 3);
+    frameRequests.length = 0;
+    const play = playButton(host);
+    pauseFromDrawAfter(play, 40);
+    play.click();
+    await vi.advanceTimersByTimeAsync(1080);
+    expect(encodedFrames(30)).toEqual([...framesOf(0, 0, 29), ...framesOf(1, 0, 2)]);
+    // The first stretch was cut at 0s and the second at 4s, so its frames are the source's 120 on.
+    expect(originalFrames(30)).toEqual([...Array.from({ length: 30 }, (_, i) => i), 120, 121, 122]);
+  });
+
   // Three stretches of 0.4s add up to a hair over 1.2s in floating point, so the clock reaches the
   // end of the reel a hair short of where the stretches say it ends.
   it("goes from the reel's last frame to its first without repeating the last", async () => {
     stretchSeconds = 0.4;
+    encodedRate = 25;
     const host = hostSection();
-    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, { ...VIDEO_TRACK, packetRate: 25 }, host, totalsFor(3));
+    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, VIDEO_TRACK, host, totalsFor(3));
     frameRequests.length = 0;
     const play = playButton(host);
     // Past the 33 frames this run asks for.
@@ -948,6 +1142,42 @@ describe("playback", () => {
       ...framesOf(2, 0, 9),
       ...framesOf(0, 0, 2),
     ]);
+  });
+
+  // The reel second the loop works a frame out from is the elapsed time less the stretches before
+  // it, which can come out a hair short of the frame it lands on: at 50 fps the third 0.4s stretch's
+  // second frame came out short of its start, so its first frame was asked for twice and its second
+  // never.
+  it("asks for each frame of every stretch once at 50 fps", async () => {
+    stretchSeconds = 0.4;
+    encodedRate = 50;
+    const host = hostSection();
+    await loadEncodedIntoAB(encodedStretches(3), SETTINGS, VIDEO_TRACK, host, totalsFor(3));
+    frameRequests.length = 0;
+    const play = playButton(host);
+    // Past the 63 frames this run asks for.
+    pauseFromDrawAfter(play, 70);
+    play.click();
+    await vi.advanceTimersByTimeAsync(1250);
+    expect(encodedFrames(50)).toEqual([
+      ...framesOf(0, 0, 19),
+      ...framesOf(1, 0, 19),
+      ...framesOf(2, 0, 19),
+      ...framesOf(0, 0, 2),
+    ]);
+  });
+
+  // Played from the slider position above: the encoded side was a frame behind on the first draw
+  // and then skipped the frame it should have shown, while the original stayed where it should be.
+  it("keeps both sides on the same frame played from a slider position a hair short of one", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    scrubTo(host, 700);
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(110);
+    expect(encodedFrames(30)).toEqual(framesOf(2, 3, 6));
+    expect(originalFrames(30)).toEqual([243, 244, 245, 246]);
   });
 
   // A stretch with no length has no next frame in it to wake for, so the loop waits a frame rather
@@ -968,6 +1198,7 @@ describe("playback", () => {
   // The encoded side is the one being judged, so it is stepped through a frame at a time at the rate
   // it was encoded at, and the original is read at the same instants.
   it("steps at the encode's own frame rate when the run changed it", async () => {
+    encodedRate = 15;
     const host = hostSection();
     await loadEncodedIntoAB(encodedStretches(1), { ...SETTINGS, fps: 15 }, VIDEO_TRACK, host, totalsFor(1));
     frameRequests.length = 0;
@@ -975,8 +1206,70 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(400);
     expect(encodedFrames(15)).toEqual(framesOf(0, 0, 6));
     // Every other frame of the 30 fps source.
-    const original = requestedSeconds().original.map((t) => Math.floor(t * 30 + 1e-6));
-    expect(original).toEqual([0, 2, 4, 6, 8, 10, 12]);
+    expect(originalFrames(30)).toEqual([0, 2, 4, 6, 8, 10, 12]);
+  });
+
+  // ffmpeg writes an mp4 at a constant rate, its source's nominal one, whatever gaps the source's
+  // frames have: a 30 fps clip with every third frame dropped, whose packets average 20.08 a second,
+  // comes out at 30. Stepped at the source's average, playback skipped a third of the encode's frames
+  // and drew the rest off their starts.
+  it("steps at the rate the encode was written at rather than the source's average", async () => {
+    encodedRate = 30;
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      SETTINGS,
+      { ...VIDEO_TRACK, packetRate: 20.0836820083682 },
+      host,
+      totalsFor(1),
+    );
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 0, 12));
+  });
+
+  // The rate measured off the encode is the one its frames start by, even where the run asked for
+  // one: ffmpeg can only get a rate written in many decimals to the nearest fraction of numbers under
+  // a million, and a step a hair shorter than the encode's frames reads every frame after the first
+  // a hair before its start, which is the frame before.
+  it("steps at the encode's measured rate when ffmpeg could only approximate the run's", async () => {
+    const written = 938017 / 125033;
+    encodedRate = written;
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      { ...SETTINGS, fps: 7.50215543098854 },
+      VIDEO_TRACK,
+      host,
+      totalsFor(1),
+    );
+    frameRequests.length = 0;
+    playButton(host).click();
+    // Frame 5 starts at 0.6665s and frame 6 at 0.7998s.
+    await vi.advanceTimersByTimeAsync(700);
+    expect(encodedFrames(written)).toEqual(framesOf(0, 0, 5));
+  });
+
+  // Packet stats that cannot be read, or that count no packets, give no rate of the encode's own; the
+  // rate the run asked for is the next best guess at it, and the source's after that.
+  it.each([
+    { stats: "cannot be read", rate: null },
+    { stats: "count no packets", rate: 0 },
+  ])("steps at the run's rate, else the source's, when the encode's packet stats $stats", async ({ rate }) => {
+    encodedRate = rate;
+    const host = hostSection();
+    await loadEncodedIntoAB(encodedStretches(1), { ...SETTINGS, fps: 15 }, VIDEO_TRACK, host, totalsFor(1));
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(encodedFrames(15)).toEqual(framesOf(0, 0, 3));
+    const other = hostSection();
+    await loadEncodedIntoAB(encodedStretches(1), SETTINGS, { ...VIDEO_TRACK, packetRate: 10 }, other, totalsFor(1));
+    frameRequests.length = 0;
+    playButton(other).click();
+    await vi.advanceTimersByTimeAsync(250);
+    expect(encodedFrames(10)).toEqual(framesOf(0, 0, 2));
   });
 
   // The reel is every stretch end to end, played through and then back to the first, the way a
@@ -998,16 +1291,37 @@ describe("playback", () => {
   });
 
   it("starts the reel over when Play is pressed with the playhead parked at the end", async () => {
+    // An encode at a third of the source's rate, so that its last frame (from 0.9s) is the encode's
+    // and not the source's (from 0.967s).
+    encodedRate = 10;
     const host = hostSection();
     await load(host);
     // Inside the last frame rather than on the very end, where the loop's own wrap would start the
     // reel over whether or not Play did.
-    scrubTo(host, 990);
-    expect(progressLabel(host)).toBe("0.99s");
+    scrubTo(host, 950);
+    expect(progressLabel(host)).toBe("0.95s");
     playButton(host).click();
     await vi.advanceTimersByTimeAsync(0);
     expect(progressLabel(host)).toBe("0.00s");
     expect(scrubBar(host).value).toBe("0");
+  });
+
+  // The other way about: a source whose packets average 20.08 a second, encoded at 30, has two
+  // frames left to play from 0.955s, though that is inside the last frame at the source's average.
+  it("plays out the encode's last frames when Play is pressed less than a source frame from the end", async () => {
+    const host = hostSection();
+    await loadEncodedIntoAB(
+      encodedStretches(1),
+      SETTINGS,
+      { ...VIDEO_TRACK, packetRate: 20.0836820083682 },
+      host,
+      totalsFor(1),
+    );
+    scrubTo(host, 955);
+    frameRequests.length = 0;
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[0, 28]]);
   });
 
   it("moves the playhead when scrubbed or stepped mid-playback rather than stopping", async () => {
@@ -1021,12 +1335,36 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(100);
     expect(play.textContent).toBe("Pause");
     expect(progressLabel(host)).toBe("1.60s");
-    const next = host.querySelectorAll<HTMLButtonElement>(".compare-segment-buttons button")[1];
+    const next = segmentButtons(host)[1];
     next.click();
     expect(progressLabel(host)).toBe("2.00s");
     await vi.advanceTimersByTimeAsync(100);
     expect(progressLabel(host)).toBe("2.10s");
     expect(currentBand(host)).toBe(2);
+  });
+
+  // Play starts from the second on screen rather than the one the slider reads back as, which a
+  // browser keeps to a whole thousandth of the reel: from a segment jump to the second of three
+  // stretches, that was the first one's last frame, and from a pause, often the frame before.
+  it("plays from the frame on screen when the slider keeps to whole thousandths", async () => {
+    roundRangesToStep();
+    const host = hostSection();
+    await loadSampled(host, 3);
+    segmentButtons(host)[1].click();
+    frameRequests.length = 0;
+    const play = playButton(host);
+    play.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[1, 0]]);
+    // Paused on the second stretch's frame 18, from 1.6s in: 533.3 thousandths along, which the
+    // slider keeps as 533, or 1.599s, in frame 17.
+    await vi.advanceTimersByTimeAsync(600);
+    play.click();
+    expect(encodedFrames(30).at(-1)).toEqual([1, 18]);
+    frameRequests.length = 0;
+    play.click();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(encodedFrames(30)).toEqual([[1, 18]]);
   });
 
   // A frame that will not decode ends playback rather than leaving the button stuck on Pause, and
@@ -1083,6 +1421,23 @@ describe("playback", () => {
     await vi.advanceTimersByTimeAsync(200);
     expect(frameRequests).toEqual([]);
     expect(play.textContent).toBe("Play");
+  });
+
+  // A file load or Reset lets go of the stretches before the tab holding the window is rebuilt, so a
+  // wake can come in between, with nothing left for it to work a frame out of.
+  it("ends playback quietly once the window has been emptied under it", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const host = hostSection();
+    await loadSampled(host, 2);
+    const play = playButton(host);
+    play.click();
+    await vi.advanceTimersByTimeAsync(50);
+    resetState();
+    frameRequests.length = 0;
+    await vi.advanceTimersByTimeAsync(200);
+    expect(frameRequests).toEqual([]);
+    expect(play.textContent).toBe("Play");
+    expect(error.mock.calls).toEqual([]);
   });
 
   it("halts the run before it when a fresh comparison takes the window", async () => {
@@ -1172,10 +1527,12 @@ describe("the heading and labels", () => {
     expect(host.querySelectorAll(".pane-label")[1].textContent).toBe("Encoded (CRF 18, superfast)");
   });
 
-  // A track the probe could not size or time still gets a comparison: the panes start empty and
-  // playback paces itself at thirty frames a second.
+  // A track the probe could not size or time, encoded to one whose packets cannot be read either,
+  // still gets a comparison: the panes start empty and playback paces itself at thirty frames a
+  // second.
   it("copes with a track of unknown size and frame rate", async () => {
     vi.useFakeTimers();
+    encodedRate = null;
     const host = hostSection();
     const bare = { ...VIDEO_TRACK, packetRate: null, codedWidth: undefined, codedHeight: undefined };
     await loadEncodedIntoAB(encodedStretches(1), SETTINGS, bare, host, totalsFor(1));
@@ -1242,7 +1599,136 @@ describe("playback that cannot keep up", () => {
     play.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(play.textContent).toBe("Play");
-    expect(requestedSeconds().encoded).toEqual([0.04, 0.12, 0.2]);
+    // 0.04s, 0.12s and 0.2s into the reel, each asked for at the start of the frame it is in.
+    expect(encodedFrames(30)).toEqual([
+      [0, 1],
+      [0, 3],
+      [0, 6],
+    ]);
     expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+// Without cross-origin isolation, which this app does not ask for, browsers coarsen and jitter
+// performance.now(): to about 100 µs in Chrome and about a millisecond in Firefox and Safari. The
+// fake timers keep to whole milliseconds, so the clock is coarsened over them here to 2ms, or put a
+// varying fraction of a millisecond behind them.
+describe("playback on a coarse clock", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  /** Has performance.now() read the fake clock through `read`. */
+  function readClockThrough(read: (now: number) => number): void {
+    const fakeNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => read(fakeNow()));
+  }
+
+  // The timer is set for the start of the next frame and fires on time, but the clock can read a
+  // hair short of it, which is the frame before: that frame was asked for a second time and the one
+  // the timer was set for shown a timer later.
+  it.each([
+    { clock: "in 2ms steps", read: (now: number) => Math.floor(now / 2) * 2 },
+    { clock: "up to a millisecond behind", read: (now: number) => now - ((now * 0.618) % 1) * 0.999 },
+  ])("asks for each frame once on a clock read $clock", async ({ read }) => {
+    const host = hostSection();
+    await load(host);
+    readClockThrough(read);
+    frameRequests.length = 0;
+    playButton(host).click();
+    // Frame 12 starts at 0.4s, and a wake timed off a reading that lags can come a clock step after.
+    await vi.advanceTimersByTimeAsync(420);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 0, 12));
+  });
+
+  // A timer's delay is whole milliseconds, so the wait is rounded up, less a hair first so that a
+  // whole number floating point left a hair over stays itself. A millionth of a millisecond was more
+  // than a hair: a clock whose readings fall between milliseconds, as a real one's do, can leave a
+  // wait just over a whole number by less than that, here 16.0000005ms at 59.94 fps (the loop's
+  // first reading is 0.6833328ms after Play's), and the wake came before the frame it was for.
+  it("never wakes for a frame before the clock has reached it at 59.94 fps", async () => {
+    const rate = 60000 / 1001;
+    encodedRate = rate;
+    const host = hostSection();
+    await load(host);
+    const playedAt = performance.now();
+    let reads = 0;
+    readClockThrough((now) => (reads++ === 0 ? now : now + 0.6833328));
+    frameRequests.length = 0;
+    // The seconds of each encoded frame asked for before the clock had reached them.
+    const early: number[] = [];
+    frameAt = async (seconds, track) => {
+      if (track !== state.videoTrack && performance.now() - playedAt < seconds * 1000) early.push(seconds);
+      return null;
+    };
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(early).toEqual([]);
+    // Up to 0.1001s, where frame 6 starts: the clock reads ahead of the fake timers by then.
+    expect(encodedFrames(rate)).toEqual(framesOf(0, 0, 6));
+  });
+
+  // Trusting the timer over the clock is only ever for a reading short of the frame the timer was
+  // set for. A draw slower than a frame leaves the clock ahead of it, and the frames it ran past are
+  // dropped rather than the reel slowed down to show them.
+  it("still drops frames to keep time when every draw is slower than a frame", async () => {
+    const host = hostSection();
+    await load(host);
+    readClockThrough((now) => Math.floor(now / 2) * 2);
+    frameRequests.length = 0;
+    // Every encoded frame takes 50ms to come back, a frame and a half.
+    frameAt = (_seconds, track) =>
+      track === state.videoTrack
+        ? Promise.resolve(null)
+        : new Promise((resolve) => setTimeout(() => resolve(null), 50));
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(400);
+    // Asked for every 50ms, each at the frame the clock had reached: 0.4s in is frame 12.
+    expect(encodedFrames(30).map(([, frame]) => frame)).toEqual([0, 1, 3, 4, 6, 7, 9, 10, 12]);
+    expect(progressLabel(host)).toBe("0.40s");
+  });
+
+  // A playhead moved mid-playback is a new start, so the second the pending wake was set for no
+  // longer says anything about where the reel is.
+  it("follows the playhead back when it is scrubbed behind the frame the next wake is for", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    readClockThrough((now) => Math.floor(now / 2) * 2);
+    scrubTo(host, 500);
+    playButton(host).click();
+    await vi.advanceTimersByTimeAsync(100);
+    frameRequests.length = 0;
+    // 0.3s in, the first stretch's tenth frame, which the scrub draws itself.
+    scrubTo(host, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    // The wake already set, for 1.6333s in the second stretch, comes in the scrubbed-to frame and
+    // draws it again; from there the frames follow the new playhead, and none is the second
+    // stretch's.
+    const frames = encodedFrames(30);
+    expect(frames.filter((frame, i) => i === 0 || frame[1] !== frames[i - 1][1])).toEqual(framesOf(0, 9, 12));
+  });
+
+  // The same scrub made while the loop waits on a frame rather than on its timer, which is where
+  // most of a frame's time goes. The wake for the timeline the scrub left is noted before that draw,
+  // so the scrub clears it; noted after, it came back once the frame did, and the reel snapped back
+  // to 1.63s and stalled there.
+  it("follows the playhead back when it is scrubbed while a frame is decoding", async () => {
+    const host = hostSection();
+    await loadSampled(host, 3);
+    // Every encoded frame takes 10ms to come back.
+    frameAt = (_seconds, track) =>
+      track === state.videoTrack
+        ? Promise.resolve(null)
+        : new Promise((resolve) => setTimeout(() => resolve(null), 10));
+    scrubTo(host, 500);
+    playButton(host).click();
+    // 1.6s in, where the loop has just asked for the second stretch's frame 18.
+    await vi.advanceTimersByTimeAsync(100);
+    frameRequests.length = 0;
+    // 0.3s in, the first stretch's tenth frame, which the scrub draws itself.
+    scrubTo(host, 100);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(encodedFrames(30)).toEqual(framesOf(0, 9, 12));
+    expect(progressLabel(host)).toBe("0.40s");
   });
 });
