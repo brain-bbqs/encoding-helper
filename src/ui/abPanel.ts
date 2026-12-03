@@ -86,11 +86,16 @@ export async function loadEncodedIntoAB(
           "This browser will not decode the encode that was just made, so it cannot be shown side by side.",
         );
       }
-      const seconds = await encodedInput.computeDuration();
+      // Two lengths: the file's, which is its longest track's and is what a run measures its windows
+      // by, and the video track's own, which is what there is to draw (see AbSegment.videoSeconds).
+      const [seconds, videoSeconds] = await Promise.all([
+        encodedInput.computeDuration(),
+        encodedTrack.computeDuration(),
+      ]);
       segments.push({
         window: totals.windows[i] ?? { startSeconds: sampledEncode.startTime, seconds },
         sink: new mb.CanvasSink(encodedTrack, { poolSize: 2 }),
-        seconds,
+        videoSeconds,
       });
     }
     // By Stop, or by a file load or Reset, after which the window and the state behind it are the
@@ -188,10 +193,10 @@ const STRETCH_END_MARGIN = 0.001;
  * ask for the stretch's last frame a second time. */
 const STRETCH_END_TOLERANCE = 1e-9;
 
-/** How long the loaded reel runs: every sampled stretch's encoded copy, added together. Falls back
+/** How long the loaded reel runs: every sampled stretch's encoded video, added together. Falls back
  * to a second so the scrub bar has a range to be a fraction of before anything has loaded. */
 function reelSeconds(): number {
-  const total = sampledEncode.abSegments.reduce((sum, seg) => sum + seg.seconds, 0);
+  const total = sampledEncode.abSegments.reduce((sum, seg) => sum + seg.videoSeconds, 0);
   return total > 0 ? total : 1;
 }
 
@@ -202,7 +207,7 @@ function locateInReel(relT: number): { index: number; offset: number } {
   const segments = sampledEncode.abSegments;
   let left = Math.max(0, relT);
   for (let i = 0; i < segments.length; i++) {
-    const seconds = segments[i].seconds;
+    const seconds = segments[i].videoSeconds;
     if (left < seconds - STRETCH_END_TOLERANCE || i === segments.length - 1) {
       // Not below 0 either: a second taken as the end of the stretch before can be a hair short of
       // this one's start.
@@ -232,7 +237,7 @@ function locateInReel(relT: number): { index: number; offset: number } {
  */
 function frameInReel(relT: number, frameStep: number): { index: number; offset: number; start: number; next: number } {
   const { index, offset } = locateInReel(relT);
-  const { seconds } = sampledEncode.abSegments[index];
+  const seconds = sampledEncode.abSegments[index].videoSeconds;
   // A billionth of a frame's leeway, since floating point can put a whole number of frames a hair
   // under itself, which would otherwise read as the frame before.
   const frame = Math.floor(offset / frameStep + 1e-9);
@@ -247,7 +252,7 @@ function frameInReel(relT: number, frameStep: number): { index: number; offset: 
 
 /** The second of the reel a sampled stretch starts at, which is what the segment buttons jump to. */
 function reelStartOfSegment(index: number): number {
-  return sampledEncode.abSegments.slice(0, index).reduce((sum, seg) => sum + seg.seconds, 0);
+  return sampledEncode.abSegments.slice(0, index).reduce((sum, seg) => sum + seg.videoSeconds, 0);
 }
 
 /** Which stretch of the run a reel position is in, for the scrub bar's `aria-valuetext` and the
@@ -286,7 +291,7 @@ function appendReelRuler(wrap: HTMLElement, segments: AbSegment[], reelSpan: num
     band.style.left = at(reelStartOfSegment(i)).toFixed(3) + "%";
     // Held a hairline short of its share and nudged off its boundary, so neighbouring stretches
     // read as separate blocks rather than as one track with ticks drawn under it.
-    band.style.width = `calc(${at(segment.seconds).toFixed(3)}% - 2px)`;
+    band.style.width = `calc(${at(segment.videoSeconds).toFixed(3)}% - 2px)`;
     band.style.marginLeft = "1px";
     track.append(band);
     return band;

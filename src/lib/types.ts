@@ -194,8 +194,15 @@ export interface AbSegment {
   window: SampleWindow;
   /** The encoded copy, whose own timeline starts at zero however far into the source it came from. */
   sink: CanvasSink;
-  /** That copy's measured length, which is the stretch of it there is anything to draw over. */
-  seconds: number;
+  /**
+   * How long that copy's video track runs, which is how long the stretch is on the reel: the scrub
+   * bar and its bands, the readouts beside it, playback and both panes' reads all measure the stretch
+   * by it. Not the copy's duration, which is its longest track's: the audio copied alongside by
+   * default can run up to an AAC frame (about 21ms) past the last video frame, and the panes have
+   * nothing to show for that. The size figures go by the run's own `windows` (see
+   * SampledEncodeState), which are what the run measured.
+   */
+  videoSeconds: number;
 }
 
 /** Mutable state of the Compare Quality sweep: what the next one will cover, and what the last one found. */

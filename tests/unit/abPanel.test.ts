@@ -14,8 +14,11 @@ let openedInputs = 0;
 let refuseInput = -1;
 /** The Input whose track the stub says the browser cannot decode. */
 let undecodableInput = -1;
-/** How long the stub says every stretch runs. */
+/** How long the stub says every stretch runs: its file's duration, which is its longest track's. */
 let stretchSeconds = 1;
+/** How long the stub says every stretch's video track runs, when that is short of `stretchSeconds`:
+ * audio copied alongside can run on past the last video frame. */
+let videoSeconds: number | null = null;
 /** Called as each stretch is opened, for a test to act while a load is part-way through. */
 let onOpen: (() => void) | null = null;
 
@@ -36,10 +39,14 @@ const frameRequests: { track: unknown; seconds: number; sink: unknown }[] = [];
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
     id = openedInputs++;
-    async getPrimaryVideoTrack(): Promise<{ canDecode: () => Promise<boolean> } | null> {
+    async getPrimaryVideoTrack(): Promise<{
+      canDecode: () => Promise<boolean>;
+      computeDuration: () => Promise<number>;
+    } | null> {
       onOpen?.();
       const decodable = this.id !== undecodableInput;
-      return this.id === refuseInput ? null : { canDecode: async () => decodable };
+      if (this.id === refuseInput) return null;
+      return { canDecode: async () => decodable, computeDuration: async () => videoSeconds ?? stretchSeconds };
     }
     async computeDuration(): Promise<number> {
       return stretchSeconds;
@@ -246,11 +253,11 @@ function framesIn(seconds: number, rate: number): number {
 
 /**
  * The frames asked of the stretches' sinks, as `[stretch, frame]`, for an encode at `rate` frames a
- * second whose stretches each run the stub's `stretchSeconds`: each read the way mediabunny would
+ * second whose stretches' video runs as long as the stub says: each read the way mediabunny would
  * read it (see `mediabunnyFrame`).
  */
 function encodedFrames(rate: number): [number, number][] {
-  const frames = framesIn(stretchSeconds, rate);
+  const frames = framesIn(videoSeconds ?? stretchSeconds, rate);
   return frameRequests
     .filter((r) => r.track !== state.videoTrack)
     .map((r) => [
@@ -290,6 +297,7 @@ beforeEach(() => {
   refuseInput = -1;
   undecodableInput = -1;
   stretchSeconds = 1;
+  videoSeconds = null;
   onOpen = null;
   frameAt = async () => null;
   frameRequests.length = 0;
@@ -422,6 +430,21 @@ describe("loadEncodedIntoAB", () => {
     // One boundary more than there are stretches, the last closing the bar off at 9.0s.
     expect(host.querySelectorAll(".compare-reel-tick")).toHaveLength(4);
     expect(reelLabels(host)).toEqual(["0:00", "0:04", "0:08", "0:09"]);
+  });
+
+  // The panes show the video alone, so the reel is made of it: audio running on past each stretch's
+  // last video frame adds nothing to the bar to scrub over. The size figures still go by the run's
+  // windows.
+  it("makes the reel as long as the stretches' video, not their audio", async () => {
+    stretchSeconds = 1.024;
+    videoSeconds = 1;
+    const host = hostSection();
+    await loadSampled(host, 3);
+    scrubTo(host, 1000);
+    expect(progressLabel(host)).toBe("3.00s");
+    scrubTo(host, 500);
+    expect(currentBand(host)).toBe(1);
+    expect(encodedFrames(30).at(-1)).toEqual([1, 15]);
   });
 
   // Past about six the times stop being read and start being a smear, so the boundaries between
@@ -1000,6 +1023,25 @@ describe("playback", () => {
     playButton(host).click();
     await vi.advanceTimersByTimeAsync(150);
     expect(encodedFrames(30)).toEqual([...framesOf(0, 27, 29), ...framesOf(1, 0, 1)]);
+  });
+
+  // The audio copied alongside by default can run up to an AAC frame past the last video frame, and
+  // the file's duration is its longest track's: here 1.024s against 30 frames of video. Run to the
+  // file's end, a stretch asked for its last frame a second time past the video's end, and the
+  // original was read a source frame past the cut.
+  it("ends each stretch at its last video frame when its audio runs on past it", async () => {
+    stretchSeconds = 1.024;
+    videoSeconds = 1;
+    const host = hostSection();
+    await loadSampled(host, 3);
+    frameRequests.length = 0;
+    const play = playButton(host);
+    pauseFromDrawAfter(play, 40);
+    play.click();
+    await vi.advanceTimersByTimeAsync(1080);
+    expect(encodedFrames(30)).toEqual([...framesOf(0, 0, 29), ...framesOf(1, 0, 2)]);
+    // The first stretch was cut at 0s and the second at 4s, so its frames are the source's 120 on.
+    expect(originalFrames(30)).toEqual([...Array.from({ length: 30 }, (_, i) => i), 120, 121, 122]);
   });
 
   // Three stretches of 0.4s add up to a hair over 1.2s in floating point, so the clock reaches the
