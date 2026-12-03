@@ -20,7 +20,8 @@ let stretchSeconds = 1;
  * audio copied alongside can run on past the last video frame. */
 let videoSeconds: number | null = null;
 /** The frame rate the stub's packet stats give every stretch's video track, as mediabunny measures
- * one (its packets over the seconds they span); null stands in for stats that cannot be read. */
+ * one (its packets over the seconds they span, and 0 only when it counted none); null stands in for
+ * stats that cannot be read. */
 let encodedRate: number | null = 30;
 /** Called as each stretch is opened, for a test to act while a load is part-way through. */
 let onOpen: (() => void) | null = null;
@@ -55,7 +56,7 @@ vi.mock("../../src/lib/mediabunny", () => {
         computeDuration: async () => videoSeconds ?? stretchSeconds,
         computePacketStats: async () => {
           if (encodedRate === null) throw new Error("no packets to read");
-          return { packetCount: 30, averagePacketRate: encodedRate, averageBitrate: 0 };
+          return { packetCount: encodedRate ? 30 : 0, averagePacketRate: encodedRate, averageBitrate: 0 };
         },
       };
     }
@@ -619,7 +620,7 @@ describe("the panes", () => {
     frameRequests.length = 0;
     scrubTo(host, 700);
     expect(encodedFrames(30)).toEqual([[2, 3]]);
-    // Cut from 8s into the 30 fps source, so its fourth frame there is the source's 243rd.
+    // Cut from 8s into the 30 fps source, so its fourth frame there is the source's frame 243.
     expect(originalFrames(30)).toEqual([243]);
   });
 
