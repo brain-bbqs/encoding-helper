@@ -1356,15 +1356,15 @@ describe("playback", () => {
     play.click();
     await vi.advanceTimersByTimeAsync(0);
     expect(encodedFrames(30)).toEqual([[1, 0]]);
-    // Paused on the second stretch's frame 19, from 1.6333s in: 544.4 thousandths along, which the
-    // slider keeps as 544, in frame 18.
-    await vi.advanceTimersByTimeAsync(634);
+    // Paused on the second stretch's frame 18, from 1.6s in: 533.3 thousandths along, which the
+    // slider keeps as 533, or 1.599s, in frame 17.
+    await vi.advanceTimersByTimeAsync(600);
     play.click();
-    expect(encodedFrames(30).at(-1)).toEqual([1, 19]);
+    expect(encodedFrames(30).at(-1)).toEqual([1, 18]);
     frameRequests.length = 0;
     play.click();
     await vi.advanceTimersByTimeAsync(0);
-    expect(encodedFrames(30)).toEqual([[1, 19]]);
+    expect(encodedFrames(30)).toEqual([[1, 18]]);
   });
 
   // A frame that will not decode ends playback rather than leaving the button stuck on Pause, and
