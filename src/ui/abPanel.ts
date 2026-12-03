@@ -647,11 +647,11 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
         await drawAt(relT);
         const wait = nextWall - performance.now();
         // Rounded up: a timer's delay is whole milliseconds, so 33.3 would wake at 33, a fraction
-        // before the next frame. Less a hair first, so a whole number that floating point left a
-        // hair over (100.00000000000006) stays itself. A billionth of a millisecond is that hair:
-        // floating point's dust on a wait this size is a hundred-thousandth of it, while the clock's
-        // readings fall between whole milliseconds and can leave a wait over one by less than a
-        // millionth (16.0000005 at 59.94 fps), which a millionth's leeway woke a hair early for.
+        // before the next frame. Less a billionth of a millisecond first, so that a whole number
+        // floating point left a hair over (100.00000000000006) stays itself: far more than that
+        // dust, and far less than a clock reading between milliseconds can leave a wait over a whole
+        // one by (16.0000005 at 59.94 fps), which a millionth's leeway rounded down, waking a hair
+        // before the frame it was for.
         if (wait > 0) await new Promise((resolve) => setTimeout(resolve, Math.ceil(wait - 1e-9)));
       }
     } catch (err) {
@@ -670,8 +670,8 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
       return;
     }
     const at = scrubSeconds();
-    // Pressing Play with the playhead parked at the end, in the last frame of the last stretch or
-    // past it, starts the reel over.
+    // Pressing Play with the playhead parked at the end, or within a frame of it, starts the reel
+    // over.
     rebase(at >= shownSeconds - segments[segments.length - 1].frameSeconds ? 0 : at);
     playing = true;
     playBtn.textContent = "Pause";
