@@ -3,14 +3,16 @@ import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
+import { buildFfmpegArgs } from "../../src/lib/cliCommand";
 import { encoderBusy } from "../../src/lib/encoderRun";
 import { ffmpegPool, MAX_POOL_WORKERS } from "../../src/lib/ffmpegPool";
-import { matrixCache } from "../../src/lib/matrixCache";
+import { matrixCache, measurementKey, videoChecksum } from "../../src/lib/matrixCache";
 import {
   buildMatrixCombos,
   DEFAULT_MATRIX_PRESETS,
   describeSettings,
   makeMatrixCells,
+  matrixCliState,
   MATRIX_PRESETS,
   MATRIX_QUALITIES,
   MATRIX_RETAINED_BYTES,
@@ -18,10 +20,11 @@ import {
   MATRIX_SCALES,
   retainedBytes,
 } from "../../src/lib/qualityMatrix";
-import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
+import { cli, currentVideoInfo, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
 import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
+import { afterInput } from "./helpers/ffmpegArgs";
 import type { FakeCoreControl } from "./helpers/fakeCore";
 
 /** What the faked cores were asked to do, and what a test wants an encode, a load, a write or a
@@ -1147,6 +1150,60 @@ describe("running the sweep", () => {
     expect(logText(panel)).toContain("$ ffmpeg ");
   });
 
+  // A cut stretch is encoded with its video moved back to zero (see segmentRun's encodeSegment), so
+  // a ticked rate is counted from the stretch's first frame. The command under the grid is the one
+  // to run on the whole file, which starts where it starts: the same rate and lead, without the move
+  // to zero.
+  it("encodes a cut stretch from zero at a ticked rate, and shows the command without the move", async () => {
+    loadClip();
+    sweepOf(["ultrafast"]);
+    sampledEncode.matrix.fpsFractions = [0.5];
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(cuts()).toHaveLength(1);
+    expect(encodes().length).toBeGreaterThan(0);
+    for (const args of encodes()) {
+      expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+      expect(args).not.toContain("-r");
+    }
+    const command = panel.querySelector("pre.cmd")!.textContent!;
+    expect(command).toContain(
+      "-vf \\\n  settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2 ",
+    );
+    expect(command).not.toContain("STARTPTS");
+    expect(command).not.toContain("-r ");
+    await settleRun(panel);
+  });
+
+  // Without a keyframe table each stretch is trimmed out of the whole video, which keeps the
+  // source's own timestamps: nothing to move to zero, and the trim is where it was.
+  it("trims a stretch out of the whole video at a ticked rate without moving its video to zero", async () => {
+    loadClip();
+    state.keyframeTimestampsSec = [];
+    sweepOf(["ultrafast"]);
+    sampledEncode.matrix.fpsFractions = [0.5];
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(cuts()).toEqual([]);
+    expect(encodes().length).toBeGreaterThan(0);
+    for (const args of encodes()) {
+      expect(afterInput(args, 6)).toEqual(["-i", "et_in.mp4", "-ss", "0", "-t", "2"]);
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+    }
+    await settleRun(panel);
+  });
+
   it("encodes every square over every sampled stretch, and adds the stretches up", async () => {
     loadClip();
     // Two stretches of the 20-second file, each drawn at the start of its half.
@@ -1277,6 +1334,37 @@ describe("running the sweep", () => {
     await matrixCache.flush();
     expect(await storedCount("measurements")).toBe(1);
   });
+
+  // A build before this one encoded a cut stretch's video where the cut left it, a frame late wherever
+  // the cut started it half a frame or more after its audio, and remembered the square under that
+  // command. A cut stretch's video is now moved back to zero first, so that square is measured again;
+  // a file with no keyframe table is still trimmed out of the whole video as it was, so what was
+  // remembered for it still holds and is read back.
+  it.each([
+    { cut: true, fromCache: false, bytes: 300 },
+    { cut: false, fromCache: true, bytes: 999 },
+  ])(
+    "reads back a square remembered before cut stretches started at zero only when nothing is cut (cut: $cut)",
+    async ({ cut, fromCache, bytes }) => {
+      loadClip();
+      if (!cut) state.keyframeTimestampsSec = [];
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const earlier = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!);
+      const key = measurementKey(await videoChecksum(state.source!), earlier, [{ startSeconds: 0, seconds: 2 }]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 1.9, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
 
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.

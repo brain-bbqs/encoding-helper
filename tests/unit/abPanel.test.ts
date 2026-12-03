@@ -223,6 +223,10 @@ function segmentButtons(host: HTMLDivElement): [HTMLButtonElement, HTMLButtonEle
   return [prev, next];
 }
 
+/** How far past an encoded frame's start the original is read (see samplingLeadSeconds): an eighth of
+ * a frame of the source these tests load, whose rate is not known and so is taken as 30 fps. */
+const LEAD = 0.004167;
+
 /** The frames asked of the original's sink and of the stretches' sinks, as seconds into each. */
 function requestedSeconds(): { original: number[]; encoded: number[] } {
   return {
@@ -250,7 +254,10 @@ const MP4_TIMING = new Map<number, { timescale: number; frameTicks: number }>([
   [60, { timescale: 15360, frameTicks: 256 }],
   [30000 / 1001, { timescale: 30000, frameTicks: 1001 }],
   [60000 / 1001, { timescale: 60000, frameTicks: 1001 }],
-  // What ffmpeg made of -r 7.50215543098854, the nearest it could get with numbers under a million.
+  // What an output -r 7.50215543098854 wrote, the nearest fraction it could make of numbers under a
+  // million, back when the command passed a typed rate that way. The fps filter that does it now
+  // writes 2688750/358397, the same rate to within floating point; this stays as an encode whose
+  // rate is not quite the one its run asked for.
   [938017 / 125033, { timescale: 938017, frameTicks: 125033 }],
 ]);
 
@@ -633,23 +640,48 @@ describe("the panes", () => {
   it("reads the original at the seconds the stretch on the other side was cut from", async () => {
     const host = hostSection();
     await loadSampled(host, 3);
-    expect(requestedSeconds()).toEqual({ original: [0], encoded: [0] });
+    expect(requestedSeconds()).toEqual({ original: [LEAD], encoded: [0] });
     frameRequests.length = 0;
     // Half way along the three-second reel is half a second into the second stretch, cut at 4s.
     scrubTo(host, 500);
-    expect(requestedSeconds()).toEqual({ original: [4.5], encoded: [0.5] });
+    expect(requestedSeconds()).toEqual({ original: [4.5 + LEAD], encoded: [0.5] });
+  });
+
+  // An encode at a typed rate takes each frame from a lead after the instant it stands for (see
+  // samplingLeadSeconds), and the original is read there too, whatever the rate. On a source whose
+  // timestamps are exact that is the frame on screen at the start itself; on one whose timestamps
+  // were rounded to the millisecond it is the frame that starts a hair late: frame 2 of 30 fps, at
+  // 67ms, was read at 1/15s as frame 1. Encoded at eight times the source's rate or more, the lead
+  // is an eighth of an encoded frame, as the encode's own was.
+  it.each([
+    { label: "50 fps", fps: 50, typed: null, lead: 0.0025 },
+    { label: "an unknown rate", fps: null, typed: null, lead: 0.004167 },
+    { label: "30 fps encoded at 240", fps: 30, typed: 240, lead: 0.000521 },
+    { label: "3 fps encoded at 30", fps: 3, typed: 30, lead: 0.004167 },
+  ])("reads the original the encode's lead after the encoded frame's start ($label)", async ({ fps, typed, lead }) => {
+    state.fps = fps;
+    encodedRate = typed ?? encodedRate;
+    const host = hostSection();
+    const windows = [0, 4, 8].map((startSeconds) => ({ startSeconds, seconds: stretchSeconds }));
+    await loadEncodedIntoAB(encodedStretches(3), { ...SETTINGS, fps: typed }, VIDEO_TRACK, host, {
+      bytes: 4096,
+      windows,
+    });
+    frameRequests.length = 0;
+    scrubTo(host, 500);
+    expect(requestedSeconds()).toEqual({ original: [4.5 + lead], encoded: [0.5] });
   });
 
   // A sink asked for the very end of its stretch has no frame to give, so the reel's last
   // thousandth stops a hair short of it, in the last stretch's last frame, which both sides are read
-  // at the start of.
+  // at the start of (the original a lead after it).
   it("stops a hair short of the end of the last stretch", async () => {
     const host = hostSection();
     await loadSampled(host, 2);
     frameRequests.length = 0;
     scrubTo(host, 1000);
     expect(encodedFrames(30)).toEqual([[1, 29]]);
-    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30], encoded: [29 / 30] });
+    expect(requestedSeconds()).toEqual({ original: [4 + 29 / 30 + LEAD], encoded: [29 / 30] });
   });
 
   // 700 thousandths of the three-second reel come to a hair under 2.1s, which is a hair under the
@@ -818,7 +850,7 @@ describe("a downscaled encode", () => {
     await flush();
     expect(sampledEncode.upscaleSmoothing).toBe(true);
     expect(host.querySelectorAll(".pane-label")[1].getAttribute("title")).toContain("with smoothing");
-    expect(requestedSeconds()).toEqual({ original: [0], encoded: [0] });
+    expect(requestedSeconds()).toEqual({ original: [LEAD], encoded: [0] });
     expect(smoothing).toEqual([false, false, true, true]);
     // Remembered across loads, so the next comparison opens on the view the reader chose.
     const again = hostSection();
@@ -839,7 +871,7 @@ describe("a downscaled encode", () => {
     select.value = "smooth";
     select.dispatchEvent(new Event("change"));
     expect(encodedFrames(30)).toEqual([[1, 0]]);
-    expect(requestedSeconds().original).toEqual([4]);
+    expect(requestedSeconds().original).toEqual([4 + LEAD]);
   });
 });
 
@@ -1087,7 +1119,7 @@ describe("playback", () => {
     expect(encodedFrames(30)).toEqual([...framesOf(0, 27, 29), ...framesOf(1, 0, 6)]);
     // At the very start of the second stretch, on both sides: it was cut from 4s into the source.
     expect(requestedSeconds().encoded[3]).toBe(0);
-    expect(requestedSeconds().original[3]).toBe(4);
+    expect(requestedSeconds().original[3]).toBe(4 + LEAD);
   });
 
   // Each stretch runs half a millisecond past its thirtieth frame, so a 31st would start in the last
@@ -1230,9 +1262,9 @@ describe("playback", () => {
   });
 
   // The rate measured off the encode is the one its frames start by, even where the run asked for
-  // one: ffmpeg can only get a rate written in many decimals to the nearest fraction of numbers under
-  // a million, and a step a hair shorter than the encode's frames reads every frame after the first
-  // a hair before its start, which is the frame before.
+  // one: a rate given in many decimals is written as the nearest fraction ffmpeg can make of it (an
+  // output -r made it of numbers under a million), and a step a hair shorter than the encode's
+  // frames reads every frame after the first a hair before its start, which is the frame before.
   it("steps at the encode's measured rate when ffmpeg could only approximate the run's", async () => {
     const written = 938017 / 125033;
     encodedRate = written;

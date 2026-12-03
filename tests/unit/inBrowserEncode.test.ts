@@ -107,6 +107,9 @@ describe("inBrowserEncodeSection", () => {
     expect(args[args.indexOf("-crf") + 1]).toBe("28");
     // Echoed into the log, so what ran is visible beside its output.
     expect(log.textContent).toContain("$ ffmpeg " + args.join(" "));
+    // The whole file keeps its own timestamps: moving its video to zero would shift it against the
+    // copied audio.
+    expect(args.join(" ")).not.toContain("STARTPTS");
   });
 
   it("reads the loaded file rather than re-fetching it when there is one", async () => {

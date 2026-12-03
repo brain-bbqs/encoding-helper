@@ -194,8 +194,9 @@ export function runWindows(): SampleWindow[] {
 
 /** Whether stretches can be cut out of the source ahead of encoding them. Needs the keyframe table:
  * without it a copy-cut lands wherever ffmpeg's own seek decides, which the A/B window's original
- * side would then be misaligned against. */
-function canCutSnippets(): boolean {
+ * side would then be misaligned against. Which of the two a run does changes the command its
+ * stretches are encoded with (see encodeSegment), so the measurement cache asks it too. */
+export function canCutSnippets(): boolean {
   return state.keyframeTimestampsSec.length > 0;
 }
 
@@ -290,6 +291,9 @@ async function cutSnippets(
         "copy",
         // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into
         // the source; this rebases them to zero, leaving a file that plays from its own beginning.
+        // Zero is the earlier stream's start, usually the audio's, whose packet at the stretch's
+        // start began before the keyframe, so the video can start a little after it: the encodes
+        // move it back (see encodeSegment).
         "-avoid_negative_ts",
         "make_zero",
         name,
@@ -338,7 +342,11 @@ async function encodeSegment(
   // Named per core: two of them writing "et_out.mp4" would be one filesystem each, but the name is
   // also what the log shows, and a shared one would read as the same encode running twice.
   const outputName = `et_out_${worker.id}.mp4`;
-  const args = buildFfmpegArgs(cliState, info, input.name, outputName);
+  // A cut stretch's video is moved back to start at zero, where the window says the stretch starts
+  // (see FfmpegArgsOptions.startVideoAtZero). Left where the cut put it, just after its audio, a gap
+  // of half a frame or more was filled by repeating the first frame, which put every later one a
+  // frame late, and a typed rate was counted from before the stretch's first frame.
+  const args = buildFfmpegArgs(cliState, info, input.name, outputName, { startVideoAtZero: input.preCut });
   // The stretch's own seconds, cut or trimmed, rather than the Compare tab's Duration field: the
   // Reencode tab's stretch is a fixed length whatever the field says, and a bar measured against
   // the field stopped part-way and then jumped to full.

@@ -355,6 +355,8 @@ describe("renderAnalysisTab", () => {
     expect(md).toContain("```bash");
     expect(md).toContain("-crf 28");
     expect(md).toContain("-preset veryfast");
+    // The command a user copies runs on their whole file, whose video starts where it starts.
+    expect(md).not.toContain("STARTPTS");
   });
 
   it("adds the A/B comparison and its projection once one has been run", () => {

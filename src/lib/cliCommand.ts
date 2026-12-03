@@ -79,6 +79,53 @@ export function describeScale(scale: number, info?: { width: number; height: num
   return `${label} (${width}×${height})`;
 }
 
+/**
+ * How far after an instant a frame is taken from: where a typed rate takes the source frame each of
+ * its output frames shows (see typedRateFilters), and where the A/B window reads the original. An
+ * eighth of a frame of the source, or of the typed rate (`typedFps`, null for none) where that is
+ * the faster, to the microsecond.
+ *
+ * Taken at the instant itself, a source frame that starts on it counts only if its timestamp is not
+ * a hair late, and real ones often are: rounded to the millisecond, as a remux out of Matroska
+ * leaves them (frame 2 of 30 fps at 67ms, just past 1/15s), or a few milliseconds off a camera's
+ * clock. 30 fps taken to 15 then stepped 1, 3 and 2 source frames where it should step 2, and the
+ * A/B window paired frames of an encode at the source's own rate with the frame before. An eighth
+ * of a frame clears that, and stays short of the quarter and the sixth of a frame by which 30 fps
+ * taken to 24, or 25 taken to 30, puts an output instant ahead of the next source frame.
+ *
+ * It also stays under one output frame. A whole one or more, as an eighth of a source frame is at
+ * eight times the source's rate, moves the first source frame before zero, and the encode starts
+ * that many frames later than the A/B window pairs them: a 30 fps source typed 240 showed the
+ * source frame before the one paired with it in 59 of 480 frames.
+ */
+export function samplingLeadSeconds(sourceFps: number | null, typedFps: number | null): number {
+  return Number((1 / (8 * Math.max(sourceFps || FALLBACK_FPS, typedFps || 0))).toFixed(6));
+}
+
+/**
+ * The filters that take the video to a typed frame rate, ahead of the scale or pad so that a frame
+ * they drop is never scaled.
+ *
+ * Output frame k stands for the instant k/rate and shows the latest source frame that started at or
+ * before samplingLeadSeconds after it, which is the one the A/B window pairs it with. The fps filter
+ * keeps, for each output frame, the latest source frame whose start (rounded into output frames) is
+ * at or before it, and `round=up` counts a frame as started only once it has, where the default
+ * rounding to the nearest takes one that starts up to half an output frame later. So setpts first
+ * moves every frame the lead earlier, and `round=up` then picks exactly that frame. setpts keeps
+ * only whole ticks of the time base it is given, and a source timed in thirtieths of a second would
+ * lose a whole frame where it should lose the lead, so `settb=AVTB` hands it microseconds. With
+ * `fromZero` the same setpts also moves the video back to start at zero (see
+ * FfmpegArgsOptions.startVideoAtZero).
+ *
+ * Not an output `-r`, which does its own conversion and keeps every frame until it has fallen more
+ * than a frame behind: 50 fps taken to 25 that way showed, from the fourth frame on, the source frame
+ * three before the one on screen.
+ */
+function typedRateFilters(rate: number, sourceFps: number | null, fromZero: boolean): string[] {
+  const start = fromZero ? "-STARTPTS" : "";
+  return ["settb=AVTB", `setpts=PTS${start}-${samplingLeadSeconds(sourceFps, rate)}/TB`, `fps=${rate}:round=up`];
+}
+
 export function computeGop(cliState: CliState, fps: number): number {
   return Math.max(1, Math.round(cliState.keyframeInterval * fps));
 }
@@ -93,7 +140,34 @@ export function encodedFileName(sourceFormat: string | null | undefined, base = 
   return `${base}-${sourceFormat === "MP4" ? "reencoded" : "transcoded"}.mp4`;
 }
 
-export function buildFfmpegArgs(cliState: CliState, info: VideoInfo, inName?: string, outName?: string): string[] {
+/** What a command is for, where that changes it beyond the settings. */
+export interface FfmpegArgsOptions {
+  /**
+   * The input is a stretch copy-cut out of the source (see segmentRun's cutSnippets), whose video
+   * can start a little after zero: the cut keeps each stream from its own packet at or before the
+   * stretch's start, the audio's begins earlier than the keyframe the video is cut at (20ms earlier on
+   * a 29.97 fps file cut at 17.017s), and the cut is rebased on the earlier of the two. Encoded at a
+   * constant rate as it is, that gap is filled by repeating the first frame, which puts every later
+   * frame one behind the source frame the A/B window pairs it with; and a typed rate's frames are
+   * counted from zero rather than from the first frame. `-STARTPTS` in a setpts ahead of the rate and
+   * the scale moves the video back to start at zero, where the stretch is said to start. The
+   * audio keeps its timestamps, so it starts that much before the video: the A/B window draws video
+   * alone, and the size is taken over the encode's whole length.
+   *
+   * Only for the sampled encodes of cut stretches. The command shown and the whole-file encode run on
+   * the source itself, whose timestamps are its own, and a stretch trimmed out of the whole video has
+   * the trim rebase it.
+   */
+  startVideoAtZero?: boolean;
+}
+
+export function buildFfmpegArgs(
+  cliState: CliState,
+  info: VideoInfo,
+  inName?: string,
+  outName?: string,
+  options: FfmpegArgsOptions = {},
+): string[] {
   const fps = cliState.fps || info.fps || FALLBACK_FPS;
   const gop = computeGop(cliState, fps);
   const crf = effectiveCrf(cliState);
@@ -120,11 +194,12 @@ export function buildFfmpegArgs(cliState: CliState, info: VideoInfo, inName?: st
   // it. The pad is only reached at full resolution, since scale's `-2` already lands on even
   // dimensions and padding an already-even frame is a no-op that only makes the command longer.
   const filters: string[] = [];
+  if (cliState.fps) filters.push(...typedRateFilters(cliState.fps, info.fps, !!options.startVideoAtZero));
+  else if (options.startVideoAtZero) filters.push("setpts=PTS-STARTPTS");
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");
   if (filters.length) args.push("-vf", filters.join(","));
   if (cliState.faststart) args.push("-movflags", "+faststart");
-  if (cliState.fps) args.push("-r", String(cliState.fps));
   if (cliState.audioMode === "copy") args.push("-c:a", "copy");
   else args.push("-an");
   args.push(outName || encodedFileName("MP4"));

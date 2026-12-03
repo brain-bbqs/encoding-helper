@@ -29,6 +29,7 @@ import {
   type RunUi,
 } from "../../src/ui/segmentRun";
 import { deferred } from "./helpers/async";
+import { afterInput } from "./helpers/ffmpegArgs";
 import type { FakeCoreControl } from "./helpers/fakeCore";
 
 /** What the faked cores were asked to do, what they wrote and deleted, and what a test wants the
@@ -91,12 +92,6 @@ function controls(): RunUi {
   const { nodes, ui } = runControls(() => "Run Matrix");
   document.body.append(...nodes);
   return ui;
-}
-
-/** What comes after `-i` in an encode's arguments: the input, and the trim when there is one. */
-function afterInput(args: string[], count: number): string[] {
-  const at = args.indexOf("-i");
-  return args.slice(at, at + count);
 }
 
 /** The run each case encodes under, holding the encoder the way a tab's run does. */
@@ -658,8 +653,28 @@ describe("encodeWindows", () => {
     expect(afterInput(core.execs[2], 3)).toEqual(["-i", inputs.names[0], "-c:v"]);
   });
 
+  // The copy cut leaves a stretch's video starting a little after its audio (20ms on a 29.97 fps
+  // file cut at 17.017s), and an encode at a constant rate filled that gap by repeating the first
+  // frame, so every frame after it showed the source frame before the one the A/B window pairs it
+  // with. Moved back to zero first, the video starts where the window says the stretch does, and a
+  // typed rate is counted from there (in the same setpts as the lead it samples at).
+  it.each([
+    { fps: null, chain: "setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+    { fps: 15, chain: "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2" },
+  ])("starts each cut stretch's video at zero, ahead of the rest of its one -vf (fps $fps)", async ({ fps, chain }) => {
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    await encodeWindows(run, { ...cli, fps }, cutInputs(WINDOWS), workers, ui, () => {});
+    expect(core.execs).toHaveLength(2);
+    for (const args of core.execs) {
+      expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+      expect(args[args.indexOf("-vf") + 1]).toBe(chain);
+    }
+  });
+
   // Trimmed after -i so the cut is frame-accurate: the two sides of the A/B window need to show the
-  // same content, not merely start close to it.
+  // same content, not merely start close to it. The trim rebases the source's own timestamps, so the
+  // chain does not move the video to zero itself.
   it("trims the whole video itself when the stretches could not be cut out beforehand", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
@@ -671,10 +686,15 @@ describe("encodeWindows", () => {
       preCut: false,
       wholeFileOn: workers,
     };
-    await encodeWindows(run, cli, inputs, workers, ui, () => {});
+    await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
     expect(afterInput(core.execs[0], 6)).toEqual(["-i", "et_in.mp4", "-ss", "0", "-t", "2"]);
     expect(afterInput(core.execs[1], 6)).toEqual(["-i", "et_in.mp4", "-ss", "6", "-t", "2"]);
     expect(core.writes).toEqual(["et_in.mp4"]);
+    for (const args of core.execs) {
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+    }
   });
 
   // The core's own progress events are a fraction of the whole input, so a stretch of a long file
