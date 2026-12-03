@@ -48,6 +48,7 @@ function initialMatrix(): SampledEncodeState["matrix"] {
     segmentStart: 0,
     segmentLength: 5,
     windows: [],
+    cli: null,
     running: false,
     selectedKey: null,
   };

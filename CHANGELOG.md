@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.26
+
+#### 🐛 Bug Fix
+
+- Clicked Compare squares keep their sweep's settings, sizes and memory limit, select all sits under the run count, and resolution ticks no longer overflow ([#101](https://github.com/brain-bbqs/encoding-helper/pull/101))
+
 ## 1.5.25
 
 #### 🐛 Bug Fix

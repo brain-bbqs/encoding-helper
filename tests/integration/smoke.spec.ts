@@ -393,6 +393,65 @@ test.describe("Encoding Helper shell", () => {
     await expect(info).toBeVisible();
   });
 
+  // "Select all" ticks every axis, so it sits under the run count it changes rather than over the
+  // first axis's label. jsdom lays nothing out, so only a browser can say where it lands.
+  test("sets the sweep's select all at the right end of its row, under the run count", async ({ page }) => {
+    await loadDemo(page, "&tab=compare");
+    await page.locator(".matrix-settings > summary").click();
+    const link = (await page.locator(".axis-select-all").boundingBox())!;
+    const count = (await page.locator(".matrix-settings-count").boundingBox())!;
+    expect(link.x + link.width).toBeCloseTo(count.x + count.width, 0);
+  });
+
+  // Two columns of the resolutions' labels are wider than their field on a phone or beside the
+  // other axes, where they ran over the Scalers beside them and, on a phone, off the side of the
+  // page. jsdom lays nothing out, so only a browser can say the lists fit.
+  test("keeps the sweep settings inside the page and each tick list inside its field", async ({ page }) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await loadDemo(page, "&tab=compare");
+    await page.locator(".matrix-settings > summary").click();
+    const fit = (): Promise<{ page: number; viewport: number; overflowing: string[] }> =>
+      page.evaluate(() => ({
+        page: document.documentElement.scrollWidth,
+        viewport: document.documentElement.clientWidth,
+        overflowing: Array.from(document.querySelectorAll(".matrix-settings .axis-list"))
+          .filter((list) => list.scrollWidth > list.clientWidth)
+          .map((list) => list.closest(".field")!.querySelector(".field-label")!.textContent!),
+      }));
+
+    const fitsAt = async (widths: number[]): Promise<void> => {
+      for (const width of widths) {
+        await page.setViewportSize({ width, height: 800 });
+        const at = await fit();
+        expect(at.page, `at ${width}px`).toBe(at.viewport);
+        expect(at.overflowing, `at ${width}px`).toEqual([]);
+      }
+    };
+
+    // At 480px the field beside the other axes is narrower than the longest label.
+    await fitsAt([375, 480, 800]);
+
+    // Where the field has the room, the four resolutions still sit two to a row.
+    await page.setViewportSize({ width: 1280, height: 800 });
+    const tops = await page
+      .locator(".axis-list-grid .axis-option")
+      .evaluateAll((options) => options.map((option) => option.getBoundingClientRect().top));
+    expect(tops[1]).toBe(tops[0]);
+    expect(tops[3]).toBe(tops[2]);
+    expect(tops[2]).toBeGreaterThan(tops[0]);
+
+    // A 4K source's dimensions widen the labels: two columns of them come to more than the field
+    // has at 1600px, where the four still sit two to a row.
+    await page.locator(".axis-list-grid .axis-option").evaluateAll((options) => {
+      for (const option of options) {
+        const scale = Number(option.querySelector("input")!.value);
+        const label = option.lastChild!;
+        label.textContent = label.textContent!.replace(/\d+×\d+/, `${3840 * scale}×${2160 * scale}`);
+      }
+    });
+    await fitsAt([375, 480, 1280, 1600]);
+  });
+
   // ffmpeg's output is logged at the "info" level, which is also the class the ⓘ wrapper's
   // inline-flex rule names. Specificity decides which rule a line takes, and jsdom goes by source
   // order alone, so only a real browser can check it. ffmpeg itself is not run: the lines are

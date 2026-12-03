@@ -13,8 +13,10 @@ import {
   makeMatrixCells,
   MATRIX_PRESETS,
   MATRIX_QUALITIES,
+  MATRIX_RETAINED_BYTES,
   MATRIX_SCALERS,
   MATRIX_SCALES,
+  retainedBytes,
 } from "../../src/lib/qualityMatrix";
 import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
@@ -955,13 +957,73 @@ describe("choosing a square", () => {
     expect(sampledEncode.startTime).toBe(0);
     expect(sampledEncode.duration).toBe(5);
   });
+
+  /** A three-square grid holding exactly the memory budget: the square showing holds all of it but
+   * 1 KiB, the second square that 1 KiB, and the third, measured at 512 B, has had its outputs
+   * released, so encoding it again takes the grid 512 B over. */
+  function gridAtBudget(): MatrixCell[] {
+    const cells = makeMatrixCells(buildMatrixCombos(["high", "medium", "low"], ["fast"], [1], ["lanczos"]));
+    const measured = [MATRIX_RETAINED_BYTES - 1024, 1024, 512];
+    cells.forEach((cell, i) => {
+      cell.status = "done";
+      cell.bytes = measured[i];
+      cell.blobs = i < 2 ? [new Blob(["x"])] : null;
+    });
+    sampledEncode.matrix.cells = cells;
+    sampledEncode.matrix.selectedKey = cells[0].combo.key;
+    return cells;
+  }
+
+  // A square encoded again holds its outputs as a swept one does, so it is held to the same budget:
+  // once the window has it, the square it replaced goes, being the largest and no longer shown. Not
+  // before: until then the window is still playing that square.
+  it("releases the square the window moved off once an encode takes the grid past the memory budget", async () => {
+    loadClip();
+    const [shown, other, released] = gridAtBudget();
+    const panel = renderTab();
+
+    square(panel, released).click();
+    await awaitRun(panel);
+    expect(settleAbLoad).not.toBeNull();
+    expect(shown.blobs).toHaveLength(1);
+    await settleRun(panel);
+
+    expect(released.blobs).toHaveLength(1);
+    expect(shown.blobs).toBeNull();
+    expect(other.blobs).toHaveLength(1);
+    expect(retainedBytes(sampledEncode.matrix.cells)).toBeLessThanOrEqual(MATRIX_RETAINED_BYTES);
+    expect(square(panel, shown).getAttribute("aria-label")).toContain(
+      "Its output was released; selecting it re-encodes it.",
+    );
+  });
+
+  // The window keeps playing what it had when the chosen square cannot be shown, so that square is
+  // spared and the budget is met from the rest, largest first.
+  it("keeps the square still showing when the encoded one cannot be loaded, and releases another", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    loadClip();
+    const [shown, other, released] = gridAtBudget();
+    const panel = renderTab();
+
+    square(panel, released).click();
+    await awaitRun(panel);
+    settleAbLoad!.reject(new Error("this browser will not decode it"));
+    await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
+
+    expect(sampledEncode.matrix.selectedKey).toBe(shown.combo.key);
+    expect(shown.blobs).toHaveLength(1);
+    expect(other.blobs).toBeNull();
+    expect(released.blobs).toHaveLength(1);
+    expect(retainedBytes(sampledEncode.matrix.cells)).toBeLessThanOrEqual(MATRIX_RETAINED_BYTES);
+  });
 });
 
 // The sweep ranks settings; the command is how the winner leaves the browser and reaches the file.
 describe("the command for the selected square", () => {
-  /** A finished grid with one square showing in the A/B window. */
+  /** A finished grid with one square showing in the A/B window, swept at the builder as it stands. */
   function sweptWith(quality: "high" | "low", preset: "fast", scale = 1): void {
     sampledEncode.matrix.cells = makeMatrixCells(buildMatrixCombos([quality], [preset], [scale], ["lanczos"]));
+    sampledEncode.matrix.cli = { ...cli };
     const cell = sampledEncode.matrix.cells[0];
     cell.status = "done";
     cell.bytes = 1024;
@@ -982,8 +1044,8 @@ describe("the command for the selected square", () => {
     expect(command).toContain("scale=trunc(iw*0.5/2)*2:-2:flags=lanczos");
   });
 
-  // Everything the sweep does not vary comes from the builder, so the command runs the same encode
-  // the tab next door is set up for rather than a partial one.
+  // Everything the sweep does not vary comes from the builder the sweep ran with, so the command runs
+  // the whole encode that was measured rather than a partial one.
   it("takes the settings the sweep does not vary from the command builder", () => {
     cli.audioMode = "strip";
     cli.faststart = true;
@@ -2873,5 +2935,167 @@ describe("a run across a file change", () => {
     expect(downloadBlob).not.toHaveBeenCalled();
     expect(state.reencodeResult).toBeNull();
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+// The settings the sweep does not vary (keyframe interval, B-frames, audio, faststart) are the
+// builder's as the sweep found it, as its stretches are: moving them afterwards, or while it runs,
+// changes no encode of the grid's squares, no figure on them and no command under them.
+describe("the builder a sweep ran with", () => {
+  /** What a stretch comes to: 100 B less with the audio stripped and 7 B less at a 5-second
+   * keyframe interval, so an encode made at a moved builder shows in its bytes. */
+  function sizeWithBuilder(args: string[]): number {
+    const base = SEGMENT_BYTES[args[args.indexOf("-preset") + 1]] ?? 3;
+    return base - (args.includes("-an") ? 100 : 0) - (args[args.indexOf("-g") + 1] === "150" ? 7 : 0);
+  }
+
+  /** The builder moved on the Reencode tab: audio stripped and a keyframe every 5 seconds. */
+  function moveBuilder(): void {
+    cli.audioMode = "strip";
+    cli.keyframeInterval = 5;
+  }
+
+  /** Whether `args` were built from the builder as it starts: audio copied, a keyframe a second. */
+  function atSweptBuilder(args: string[]): boolean {
+    return args.includes("copy") && !args.includes("-an") && args[args.indexOf("-g") + 1] === "30";
+  }
+
+  /** Sweeps ultrafast and superfast to the end, superfast winning, and hands back the grid. */
+  async function sweptToTheEnd(): Promise<{ panel: HTMLElement; cells: MatrixCell[] }> {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+    return { panel, cells: sampledEncode.matrix.cells };
+  }
+
+  beforeEach(() => {
+    core.sizeOf = sizeWithBuilder;
+  });
+
+  it("encodes a released square again at the sweep's builder, and keeps the figures the sweep measured", async () => {
+    const { panel, cells } = await sweptToTheEnd();
+    cells[0].blobs = null;
+    moveBuilder();
+
+    square(panel, cells[0]).click();
+    await awaitRun(panel);
+
+    expect(atSweptBuilder(encodes().at(-1)!)).toBe(true);
+    expect(abLoads.at(-1)?.totals?.bytes).toBe(300);
+    await settleRun(panel);
+    expect(cells.map((c) => c.bytes)).toEqual([300, 200]);
+    expect(square(panel, cells[0]).getAttribute("aria-label")).toContain("segment 300 B");
+    expect(square(panel, cells[1]).classList.contains("best")).toBe(true);
+  });
+
+  it("measures every square at the builder the sweep started with, and remembers them under it", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const held = deferred<void>();
+    core.exec = (args) => (args.includes("ultrafast") ? held.promise : Promise.resolve());
+    const panel = renderTab();
+    runButton(panel).click();
+    await vi.waitFor(() => expect(encodes()).toHaveLength(1), WAIT);
+    moveBuilder();
+    held.resolve();
+    await awaitRun(panel);
+    await settleRun(panel);
+    await matrixCache.flush();
+
+    expect(encodes().every(atSweptBuilder)).toBe(true);
+    expect(sampledEncode.matrix.cells.map((c) => c.bytes)).toEqual([300, 200]);
+
+    // Reloaded at the builder the sweep ran with, both squares are read back.
+    reloadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const reloaded = renderTab();
+    await pressRun(reloaded);
+    expect(sampledEncode.matrix.cells.map((c) => [c.bytes, c.fromCache])).toEqual([
+      [300, true],
+      [200, true],
+    ]);
+  });
+
+  // The same command over the same stretches comes to the same bytes, but a figure read back from an
+  // earlier session was measured by whichever core that session had: the grid keeps what it measured.
+  it("keeps a released square's measured figure when its encode comes out at another size", async () => {
+    const { panel, cells } = await sweptToTheEnd();
+    cells[0].blobs = null;
+    core.sizeOf = (args) => sizeWithBuilder(args) + 1;
+
+    square(panel, cells[0]).click();
+    await awaitRun(panel);
+
+    expect(abLoads.at(-1)?.totals?.bytes).toBe(300);
+    await settleRun(panel);
+    expect(cells[0].bytes).toBe(300);
+  });
+
+  // A press refused because the Reencode tab's run has the encoder starts no sweep, so the grid on
+  // show keeps the builder it was measured with.
+  it("keeps the sweep's builder for its squares when a Run Matrix press is refused", async () => {
+    const { panel, cells } = await sweptToTheEnd();
+    cells[0].blobs = null;
+    moveBuilder();
+    // The sample run encodes at the builder's medium quality, CRF 25, which no square here uses.
+    const held = deferred<void>();
+    core.exec = (args) => (args[args.indexOf("-crf") + 1] === "25" ? held.promise : Promise.resolve());
+    const reencode = renderReencodeTab();
+    const swept = encodes().length;
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(encodes()).toHaveLength(swept + 1), WAIT);
+
+    runButton(panel).click();
+    await flush();
+    expect(runNote(panel).textContent).toBe(
+      "An encode is already running on the Reencode with FFmpeg tab. Wait for it to finish or stop it.",
+    );
+    held.resolve();
+    await vi.waitFor(() => expect(settleAbLoad).not.toBeNull(), WAIT);
+    settleAbLoad!.resolve();
+    settleAbLoad = null;
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+
+    expect(sampledEncode.matrix.cells).toBe(cells);
+    square(panel, cells[0]).click();
+    await awaitRun(panel);
+
+    expect(atSweptBuilder(encodes().at(-1)!)).toBe(true);
+  });
+
+  it("retries a failed square at the builder its neighbours were measured with", async () => {
+    const { panel, cells } = await sweepWithOneFailure();
+    await settleRun(panel);
+    moveBuilder();
+    core.exec = null;
+
+    square(panel, cells[0]).click();
+    await awaitRun(panel);
+
+    expect(atSweptBuilder(encodes().at(-1)!)).toBe(true);
+    expect(cells[0].bytes).toBe(300);
+  });
+
+  // Picking another square after the builder has moved writes out the command that square was
+  // measured with, not one for an encode nobody ran.
+  it("writes the sweep's builder into the command under the grid", async () => {
+    const { panel, cells } = await sweptToTheEnd();
+    moveBuilder();
+
+    square(panel, cells[0]).click();
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[0].combo.key);
+    // On one line, as the shell reads it once the continuations are joined.
+    const command = panel.querySelector("pre.cmd")!.textContent!.replace(/ \\\n\s+/g, " ");
+    expect(command).toContain("-preset ultrafast");
+    expect(command).toContain("-g 30");
+    expect(command).toContain("-c:a copy");
+    expect(command).not.toContain("-an");
   });
 });

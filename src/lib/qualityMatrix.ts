@@ -105,13 +105,14 @@ export function fpsForFraction(fraction: number, sourceFps: number | null | unde
 }
 
 /**
- * How many bytes of encoded segments to keep in memory across a sweep.
+ * How many bytes of encoded segments to keep in memory across a sweep and the squares clicked after
+ * it.
  *
  * Every finished cell holds every stretch it was measured over, so clicking it can load the A/B
  * window without re-encoding, but a lossless segment of a large video runs to tens of megabytes,
  * a run samples several of them and there can be dozens of cells. Past this the largest are dropped
  * (see `evictBeyondBudget`); their measurements stay in the table, and selecting one re-encodes just
- * that combination.
+ * that combination, which then holds its outputs inside the same budget.
  */
 export const MATRIX_RETAINED_BYTES = 192 * 1024 * 1024;
 

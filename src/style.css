@@ -1860,16 +1860,35 @@ table.data.matrix-table th.matrix-group-head {
 }
 .axis-select-all-row {
   /* "Select all" is about the sweep as a whole rather than about any one axis, which is what puts
-     it on a row of its own above the tick lists. */
-  justify-content: space-between;
-  align-items: center;
+     it on a row of its own above the tick lists, and at the row's right end, under the run count it
+     changes, rather than over the first axis's label. */
+  justify-content: flex-end;
   margin-bottom: 4px;
 }
 /* The resolution tick list: two columns so the four options sit as a 2×2 grid, aligned down the
    columns instead of wrapping wherever their pixel-dimension labels happen to break. */
 .axis-list.axis-list-grid {
   display: grid;
-  grid-template-columns: repeat(2, max-content);
+  grid-template-columns: repeat(2, minmax(0, max-content));
+}
+/* Two columns of those labels come to about 320px, 335px with an HD source's dimensions in them,
+   which the field only has where its row is wide. Narrower, on a phone or beside the other axes,
+   they ran out of the field, over the axis next to it or off the side of the page, so there the
+   four go down one column. */
+.field:has(> .axis-list-grid) {
+  container-type: inline-size;
+}
+@container (width < 340px) {
+  .axis-list.axis-list-grid {
+    grid-template-columns: minmax(0, max-content);
+  }
+}
+/* A column can still be narrower than its labels: beside the other axes the field can be narrower
+   than the longest label, and two columns of a 4K source's come to about 346px, more than the 340px
+   the field has on some wide pages. A label that does not fit its column wraps rather than running
+   out of the field. */
+.axis-list-grid > .axis-option {
+  white-space: normal;
 }
 .axis-option {
   display: inline-flex;
