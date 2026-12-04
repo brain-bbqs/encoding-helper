@@ -5,7 +5,12 @@ import { VIDEO_TRACK as SHARED_VIDEO_TRACK } from "../fixtures/state";
 import { resetState, state } from "../../src/lib/state";
 import type { CodecInfo, DeclaredBitrate, SampleInfo, TrackInfo } from "../../src/lib/types";
 import { renderAtomMap } from "../../src/ui/atomsTab";
-import { renderBitrateTimelineSection, renderInspectHead, renderInspectTail } from "../../src/ui/inspectTab";
+import {
+  overviewRows,
+  renderBitrateTimelineSection,
+  renderInspectHead,
+  renderInspectTail,
+} from "../../src/ui/inspectTab";
 import { mountInspectToc } from "../../src/ui/inspectToc";
 import { renderGopStructure } from "../../src/ui/seekTab";
 import { gridItem, gridRows, gridValue } from "./helpers/grid";
@@ -518,6 +523,22 @@ describe("the overview and track cards", () => {
       { label: "Overall Bitrate", value: "533 kbps", info: true, sm: false },
       { label: "MIME Type", value: "video/mp4", info: true, sm: true },
     ]);
+  });
+
+  // The duration is how much of the file can be read, and says so, with why in its ⓘ.
+  it("calls the duration of a file whose later fragments point at the wrong bytes the readable part", () => {
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    const panel = document.createElement("div");
+    renderInspectHead(panel);
+    expect(gridRows(panel.querySelector(".section .grid")!)[1]).toEqual({
+      label: "Duration",
+      value: "3.000 s readable",
+      info: true,
+      sm: false,
+    });
+    expect(overviewRows()[1].info).toContain("global_sidx");
   });
 
   // A file whose header gives no duration has no rate to divide by, so the overview and the bitrate

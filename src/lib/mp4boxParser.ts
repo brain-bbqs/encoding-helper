@@ -3,7 +3,7 @@
 // so it can jump past large mdat payloads it doesn't need to buffer rather than forcing us to read
 // them byte-for-byte.
 
-import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo } from "mp4box";
+import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo, type MP4BoxSample } from "mp4box";
 import type { ChunkedSource } from "./chunkedSource";
 import type { BoxNode, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
 
@@ -182,7 +182,46 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
   const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
 
-  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec };
+  const unreadableFromSec = firstMisplacedFragmentFrame(mp4boxFile, info, samples);
+
+  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec, unreadableFromSec };
+}
+
+/**
+ * When the earliest frame is shown that was read from a fragment but whose bytes are not wholly
+ * inside one of the file's mdat boxes, or null when there is none.
+ *
+ * ffmpeg's `-movflags frag_keyframe+global_sidx` writes such files: it puts its sidx boxes ahead of
+ * the fragments once they are written, and leaves the absolute offset each moof gives its data where
+ * the data was before that, short of it. Past the first fragment every frame is then the wrong bytes:
+ * ffmpeg decodes none of them, and mediabunny (from 1.66, which reads on into the fragments after a
+ * moov holding frames of its own) hands them over as frames no browser decodes. Only each fragment's
+ * first frame starts outside its mdat, the rest being wrong bytes inside it, so the earliest of those
+ * caught is where the file stops being readable. The moov's own table is left alone: every mediabunny
+ * reads it alike, so it holds nothing the upgrade that began reading fragments could newly get wrong.
+ */
+function firstMisplacedFragmentFrame(mp4boxFile: ISOFile, info: MP4BoxSample[], samples: SampleInfo[]): number | null {
+  if (!info.some((s) => s.moof_number != null)) return null;
+  const payloads = mp4boxFile.boxes
+    .flatMap(({ type, start, size, hdr_size }) =>
+      type === "mdat" && start != null ? [{ from: start + (hdr_size ?? 8), to: size ? start + size : Infinity }] : [],
+    )
+    .sort((a, b) => a.from - b.from);
+  let earliest: number | null = null;
+  info.forEach((s, i) => {
+    if (s.moof_number == null) return;
+    // The last payload starting at or before the frame's first byte is the only one that can hold it.
+    let lo = 0;
+    let hi = payloads.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (payloads[mid].from <= s.offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (hi >= 0 && s.offset + s.size <= payloads[hi].to) return;
+    if (earliest == null || samples[i].ctsSec < earliest) earliest = samples[i].ctsSec;
+  });
+  return earliest;
 }
 
 // Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).

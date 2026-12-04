@@ -30,6 +30,8 @@ const { BlobSource, UrlSource } = vi.hoisted(() => ({
 const disposedInputs = vi.hoisted((): unknown[] => []);
 /** When `hold` is set, the next load of mediabunny waits for it, standing in for a slow download. */
 const mediabunnyLoad = vi.hoisted((): { hold: Promise<void> | null } => ({ hold: null }));
+/** Where the parsed sample table says the frames stop being readable, which a test can set. */
+const parsed = vi.hoisted((): { unreadableFromSec: number | null } => ({ unreadableFromSec: null }));
 
 vi.mock("../../src/lib/mp4boxParser", () => ({
   parseWithMp4Box,
@@ -42,6 +44,7 @@ vi.mock("../../src/lib/mp4boxParser", () => ({
     keyframeTimestampsSec: [0],
     // A table of its own, so which of the two is copied where shows.
     keyframeSeekTimesSec: [-0.25],
+    unreadableFromSec: parsed.unreadableFromSec,
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
@@ -118,6 +121,7 @@ beforeEach(() => {
   resetState();
   disposedInputs.length = 0;
   mediabunnyLoad.hold = null;
+  parsed.unreadableFromSec = null;
   vi.clearAllMocks();
   parseWithMp4Box.mockResolvedValue({ mp4boxFile: {}, info: { videoTracks: [{ id: 1, timescale: 600 }] } });
   loadMediabunnyMetadata.mockResolvedValue(metadata());
@@ -148,9 +152,32 @@ describe("loading a file", () => {
     expect(state.hasBFrames).toBe(true);
     expect(state.keyframeTimestampsSec).toEqual([0]);
     expect(state.keyframeSeekTimesSec).toEqual([-0.25]);
+    expect(state.unreadableFromSec).toBe(null);
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
     expect(els.app.style.display).toBe("block");
     expect(onLoaded).toHaveBeenCalledOnce();
+  });
+
+  // ffmpeg's `-movflags frag_keyframe+global_sidx` leaves every fragment after the first pointing at
+  // the wrong bytes. mediabunny reads them as frames all the same, 30 s of a file only 3 s of which
+  // decode; ended where they start, every tab samples, seeks and encodes within the 3 s that do.
+  it("ends the file where its frames stop being readable", async () => {
+    parsed.unreadableFromSec = 3;
+    const loader = initFileLoadingUi(els, { onLoaded });
+
+    await loader.loadFile(videoFile());
+
+    expect(state.duration).toBe(3);
+    expect(state.unreadableFromSec).toBe(3);
+  });
+
+  it("keeps mediabunny's duration where the frames stop being readable only after it", async () => {
+    parsed.unreadableFromSec = 40;
+    const loader = initFileLoadingUi(els, { onLoaded });
+
+    await loader.loadFile(videoFile());
+
+    expect(state.duration).toBe(30);
   });
 
   it("shows no size for an empty file rather than a zero", async () => {

@@ -114,6 +114,15 @@ test.describe("dropping onto the page", () => {
     await expect(pickerMax(page)).resolves.toBe("27.1");
   });
 
+  // With global_sidx as well, every fragment after the first points at the wrong bytes. mediabunny
+  // 1.66 reads them as frames all the same, which neither the browser nor ffmpeg decodes, so the file
+  // reads as the 3 s before them, as it did when mediabunny read none of its fragments.
+  test("reads a fragmented file whose fragments point at the wrong bytes as the part before them", async ({ page }) => {
+    await dropFile(page, buildFragmentedFixtureVideo("frag_keyframe+global_sidx"));
+    await expect(overviewDuration(page)).toHaveText("3.067 s readable");
+    await expect(pickerMax(page)).resolves.toBe("0.1");
+  });
+
   test("puts a link dropped on the URL box into the box", async ({ page }) => {
     const url = "https://example.org/dropped.mp4";
     await page.goto("/");

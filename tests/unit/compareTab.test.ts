@@ -131,6 +131,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     hasBFrames: false,
     keyframeTimestampsSec: Array.from({ length: 10 }, (_, i) => i * 2),
     keyframeSeekTimesSec: Array.from({ length: 10 }, (_, i) => i * 2),
+    unreadableFromSec: null,
   }),
   extractDeclaredBitrate: () => null,
 }));

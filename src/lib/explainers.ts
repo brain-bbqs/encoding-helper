@@ -206,6 +206,12 @@ export const OVERALL_BITRATE_INFO =
   "averaged across the entire file. It counts the video, audio, and the container's own overhead, " +
   "so it always exceeds the sum of the individual stream bitrates.";
 
+/** Why the overview's duration is only part of a file whose later fragments point at the wrong bytes. */
+export const UNREADABLE_DURATION_INFO =
+  "The file runs on past this, but every fragment after it points at the wrong bytes, which is how " +
+  "ffmpeg writes a fragmented file when <code>global_sidx</code> is among its <code>-movflags</code>. " +
+  "Neither ffmpeg nor the browser can decode those, so every tab works on the part before them.";
+
 /** What the MIME type is, from the ⓘ beside the readout in the overview. */
 export const MIME_TYPE_INFO =
   "The MIME type (formally the media type, registered with IANA) is the standardized machine-readable " +

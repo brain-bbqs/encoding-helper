@@ -344,6 +344,82 @@ describe("extractSampleAnalysis", () => {
     expect(analysis.keyframeSeekTimesSec).toEqual([100, 60080 / 600]);
   });
 
+  describe("where the frames stop being readable", () => {
+    /** An mdat whose payload is bytes 1000 to 2000, a moof, and a second mdat over 3000 to 4000. */
+    const BOXES = [
+      { type: "mdat", start: 992, size: 1008, hdr_size: 8 },
+      { type: "moof", start: 2000, size: 992, hdr_size: 8 },
+      { type: "mdat", start: 2992, size: 1008, hdr_size: 8 },
+    ];
+
+    /** Frames of 100 bytes at `offset`, shown at `cts` in 600ths of a second; `moof_number` is set on
+     * those mp4box read from a fragment, as it sets it. */
+    function fileOfData(
+      entries: { cts: number; offset: number; moof_number?: number }[],
+      boxes: object[] = BOXES,
+    ): ISOFile {
+      const samples = entries.map((e) => ({ size: 100, dts: e.cts, is_sync: true, ...e }));
+      return { boxes, getTrackSamplesInfo: () => samples } as unknown as ISOFile;
+    }
+
+    const unreadableFrom = (file: ISOFile): number | null => extractSampleAnalysis(file, 1, 600).unreadableFromSec;
+
+    it("is nowhere when every frame's bytes are inside an mdat", () => {
+      const file = fileOfData([
+        { cts: 0, offset: 1000 },
+        { cts: 600, offset: 3000, moof_number: 1 },
+        { cts: 1200, offset: 3900, moof_number: 1 },
+      ]);
+      expect(unreadableFrom(file)).toBe(null);
+    });
+
+    // ffmpeg's `-movflags frag_keyframe+global_sidx` writes its sidx ahead of the fragments once they
+    // are written, and leaves each moof pointing where its data was before the sidx moved it: short of
+    // it, so a fragment's first frame starts inside the moof.
+    it("is where the earliest frame of a fragment pointing outside every mdat is shown", () => {
+      const file = fileOfData([
+        { cts: 0, offset: 1000 },
+        { cts: 600, offset: 3050, moof_number: 1 },
+        { cts: 1800, offset: 2950, moof_number: 2 },
+        // Decoded after the frame above and shown before it, as a B-frame is.
+        { cts: 1200, offset: 1950, moof_number: 2 },
+      ]);
+      expect(unreadableFrom(file)).toBe(1200 / 600);
+    });
+
+    it("counts a fragment's frame that runs on past the end of its mdat", () => {
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 3950, moof_number: 1 }]))).toBe(1);
+    });
+
+    // A box of no size runs to the end of the file, and a box with a 64-bit size has a 16-byte header.
+    it("reads an mdat of no size as running to the end of the file, and a long header as long", () => {
+      const toEnd = [{ type: "mdat", start: 2992, size: 0, hdr_size: 8 }];
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 90_000, moof_number: 1 }], toEnd))).toBe(null);
+      const large = [{ type: "mdat", start: 2984, size: 1016, hdr_size: 16 }];
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 3000, moof_number: 1 }], large))).toBe(null);
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 2994, moof_number: 1 }], large))).toBe(1);
+    });
+
+    // mp4box gives every box it parsed both; a box without them is one it could not place.
+    it("takes a header of unstated length as 8 bytes, and passes over an mdat with no position", () => {
+      const unstated = [{ type: "mdat", start: 2992, size: 1008 }];
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 3000, moof_number: 1 }], unstated))).toBe(null);
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 2996, moof_number: 1 }], unstated))).toBe(1);
+      const unplaced = [{ type: "mdat", size: 1008, hdr_size: 8 }];
+      expect(unreadableFrom(fileOfData([{ cts: 600, offset: 3000, moof_number: 1 }], unplaced))).toBe(1);
+    });
+
+    // Only the fragments are checked: mediabunny before 1.66 never read them, so their bytes were never
+    // decoded before, where the moov's own table is read by every version alike.
+    it("leaves the frames of the moov's own table to the readers", () => {
+      const file = fileOfData([
+        { cts: 0, offset: 50 },
+        { cts: 600, offset: 3000, moof_number: 1 },
+      ]);
+      expect(unreadableFrom(file)).toBe(null);
+    });
+  });
+
   describe("under an edit list", () => {
     /** One edit: `segment_duration` in the movie's ticks, `media_time` in the track's, rate 1. */
     function edit(segmentDuration: number, mediaTime: number, rate = [1, 0]): MP4BoxEditListEntry {

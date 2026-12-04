@@ -131,11 +131,15 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.hasBFrames = analysis.hasBFrames;
     state.keyframeTimestampsSec = analysis.keyframeTimestampsSec;
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
+    state.unreadableFromSec = analysis.unreadableFromSec;
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
     state.format = meta.format;
     state.mimeType = meta.mimeType;
-    state.duration = meta.duration;
+    // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
+    // mediabunny counts the frames after it, which no reader decodes.
+    state.duration =
+      analysis.unreadableFromSec == null ? meta.duration : Math.min(meta.duration, analysis.unreadableFromSec);
     state.tags = meta.tags;
     state.tracks = meta.tracks;
     state.fps = meta.fps || estimateFpsFromSamples();

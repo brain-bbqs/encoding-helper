@@ -33,10 +33,14 @@ export function buildFixtureVideo(): string {
  * The same video as ffmpeg's `-movflags frag_keyframe` writes it, built if it is not already there:
  * a fragment from every keyframe, with no empty moov ahead of them, so the first fragment's samples
  * (its first GOP, three seconds) are in the moov's own sample table and the rest in moof boxes after
- * it. Returns its path.
+ * it. With `global_sidx` as well, ffmpeg inserts its sidx boxes ahead of the fragments once they are
+ * written and leaves each moof pointing where its data was before that: short of it, so past the first
+ * fragment nothing decodes. Returns its path.
  */
-export function buildFragmentedFixtureVideo(): string {
-  return buildVideo(join(FIXTURE_DIR, "demo-reference-frag_keyframe.mp4"), "frag_keyframe");
+export function buildFragmentedFixtureVideo(
+  movflags: "frag_keyframe" | "frag_keyframe+global_sidx" = "frag_keyframe",
+): string {
+  return buildVideo(join(FIXTURE_DIR, `demo-reference-${movflags.replace("+", "-")}.mp4`), movflags);
 }
 
 /**

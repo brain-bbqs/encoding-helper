@@ -24,6 +24,7 @@ import {
   PEAK_RATIO_INFO,
   TOO_FEW_FRAMES_NOTE,
   UNKNOWN_DURATION_NOTE,
+  UNREADABLE_DURATION_INFO,
   VIDEO_AVERAGE_INFO,
 } from "../lib/explainers";
 import { describeColorSpace, describeFrameCount, describeFrameRate, fmtBits, fmtDur, NO_VALUE } from "../lib/format";
@@ -106,7 +107,10 @@ function overallBitrate(): number | null {
 export function overviewRows(): FactRow[] {
   return [
     { label: "File Size", value: fmtBytes(state.source?.size) },
-    { label: "Duration", value: fmtDur(state.duration) },
+    // Only the part of a file before the fragments that point at the wrong bytes (see SampleAnalysis).
+    state.unreadableFromSec == null
+      ? { label: "Duration", value: fmtDur(state.duration) }
+      : { label: "Duration", value: `${fmtDur(state.duration)} readable`, info: UNREADABLE_DURATION_INFO },
     { label: "Overall Bitrate", value: fmtBits(overallBitrate()), info: OVERALL_BITRATE_INFO },
     { label: "MIME Type", value: state.mimeType || NO_VALUE, sm: true, info: MIME_TYPE_INFO },
   ];
