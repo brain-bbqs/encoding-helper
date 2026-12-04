@@ -400,6 +400,8 @@ describe("extractSampleAnalysis", () => {
 
     it("presents the video late by the length of an empty edit ahead of it", () => {
       expect(keyframes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      // Several empty edits hold it back by their lengths together.
+      expect(keyframes(editedFile([edit(50, -1), edit(50, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
       // A tenth of a second is 1536 of the track's ticks.
       expect(keyframes(editedFile([edit(100, -1), edit(9000, 0)]))).toEqual([
         2560 / 15360,
@@ -434,6 +436,8 @@ describe("extractSampleAnalysis", () => {
     // mediabunny drops the whole list, the empty edit before it included.
     it("ignores an edit list whose edit plays at another rate, as mediabunny does", () => {
       expect(keyframes(editedFile([edit(100, -1), edit(4500, 1024, [2, 0])]))).toEqual(RAW);
+      // mediabunny stops at that edit rather than reading on to the next.
+      expect(keyframes(editedFile([edit(3000, 1024, [2, 0]), edit(9000, 47104)]))).toEqual(RAW);
       // Half and one and a half times speed, whose half mp4box reads as -0.5 since it takes it as signed.
       expect(keyframes(editedFile([edit(18000, 1024, [0, -32768])]))).toEqual(RAW);
       expect(keyframes(editedFile([edit(6000, 1024, [1, -32768])]))).toEqual(RAW);
