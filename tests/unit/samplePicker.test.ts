@@ -129,6 +129,16 @@ describe("samplePicker", () => {
   // Nothing before the first keyframe can be cut out by copy, and the A/B window's original side
   // would show frames the encode never had.
   it("moves the start up to the first keyframe when the second asked for comes before it", async () => {
+    state.keyframeTimestampsSec = [30];
+    sampledEncode.sampleStart = 10;
+    const p = picker();
+    expect(p.window().startSeconds).toBe(30);
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(30));
+  });
+
+  // An edit list starting part-way into a GOP puts that GOP's keyframe before zero, where nothing
+  // is shown, so a stretch cannot start on it either.
+  it("moves the start up to the first keyframe from zero when the only one before it comes before zero", async () => {
     state.keyframeTimestampsSec = [-5, 30];
     sampledEncode.sampleStart = 10;
     const p = picker();
