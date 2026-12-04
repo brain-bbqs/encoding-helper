@@ -275,7 +275,7 @@ describe("buildCutArgs", () => {
   // from there on, so a seek part-way in cuts what one on the keyframe would; on a file whose edit
   // list starts part-way into a GOP, a seek on the keyframe was taken a whole GOP back.
   it("seeks half way to the next keyframe, and ends the cut where the stretch ends", () => {
-    expect(seekAndLength({ startSeconds: 12, seconds: 2 }, [0, 3, 6, 9, 12, 15])).toEqual(["13", "1"]);
+    expect(seekAndLength({ startSeconds: 12, seconds: 4 }, [0, 3, 6, 9, 12, 15])).toEqual(["13.5", "2.5"]);
     expect(seekAndLength({ startSeconds: 1.5, seconds: 2 }, [-1.5, 1.5, 2.5])).toEqual(["2", "1.5"]);
   });
 
