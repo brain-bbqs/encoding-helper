@@ -2,7 +2,7 @@ import { mountHtml, readIndexHtml } from "@brain-bbqs/test-utils/vitest";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AV1_ENCODE_LOG, AV1_EXIT_REASON } from "../fixtures/ffmpegLogs";
-import { AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { buildFfmpegArgs } from "../../src/lib/cliCommand";
 import { encoderBusy } from "../../src/lib/encoderRun";
@@ -2533,15 +2533,9 @@ describe("an encode ffmpeg exits non-zero from", () => {
   });
 });
 
-// Stop closes a core still loading as it closes one encoding, so a run stopped before its core is
-// up ends there and then, on either tab, rather than once a load that would be thrown away is done.
 // The in-browser core cannot decode AV1, so every encode of it fails. Each way into one says so before
 // anything is loaded, read or encoded.
 describe("an AV1 file", () => {
-  const REFUSAL =
-    "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be encoded " +
-    "here. The command runs as it is with ffmpeg installed on your own machine.";
-
   /** The grid of `sweepOf(["ultrafast", "superfast"])` already measured, with nothing held. */
   function measuredGrid(): MatrixCell[] {
     const cells = makeMatrixCells(buildMatrixCombos(["high"], ["ultrafast", "superfast"], [1], ["lanczos"]));
@@ -2558,7 +2552,7 @@ describe("an AV1 file", () => {
   }
 
   it("says so under the run button as soon as the tab is drawn", () => {
-    expect(runNote(renderTab(AV1_TRACK)).textContent).toBe(REFUSAL);
+    expect(runNote(renderTab(AV1_TRACK)).textContent).toBe(AV1_REFUSAL);
     document.body.innerHTML = "";
     expect(runNote(renderTab()).textContent).toBe("");
   });
@@ -2571,7 +2565,7 @@ describe("an AV1 file", () => {
 
     await pressRun(panel);
 
-    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
     expect(sampledEncode.matrix.cells).toEqual([]);
     expect(runButton(panel).textContent).toBe("Run Matrix");
     expectNothingStarted();
@@ -2589,7 +2583,7 @@ describe("an AV1 file", () => {
     square(panel, cells[0]).click();
     await flush();
 
-    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
     expect(cells[0].status).toBe("failed");
     expect(runButton(panel).textContent).toBe("Retry 1 failed");
     expectNothingStarted();
@@ -2605,7 +2599,7 @@ describe("an AV1 file", () => {
 
     square(panel, cells[0]).click();
     await flush();
-    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
     expect(abLoads).toHaveLength(0);
     expect(sampledEncode.matrix.selectedKey).toBeNull();
     expectNothingStarted();
@@ -2620,8 +2614,8 @@ describe("an AV1 file", () => {
     loadClip();
     renderTab(AV1_TRACK);
     const reencode = renderReencodeTab();
-    expect(reencode.note.textContent).toBe(REFUSAL);
-    expect(reencode.wholeFileNote.textContent).toBe(REFUSAL);
+    expect(reencode.note.textContent).toBe(AV1_REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(AV1_REFUSAL);
     reencode.note.textContent = "";
     reencode.wholeFileNote.textContent = "";
 
@@ -2630,14 +2624,16 @@ describe("an AV1 file", () => {
     reencode.wholeFileButton.click();
     await flush();
 
-    expect(reencode.note.textContent).toBe(REFUSAL);
-    expect(reencode.wholeFileNote.textContent).toBe(REFUSAL);
+    expect(reencode.note.textContent).toBe(AV1_REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(AV1_REFUSAL);
     expect(reencode.wholeFileButton.disabled).toBe(false);
     expect(downloadBlob).not.toHaveBeenCalled();
     expectNothingStarted();
   });
 });
 
+// Stop closes a core still loading as it closes one encoding, so a run stopped before its core is
+// up ends there and then, on either tab, rather than once a load that would be thrown away is done.
 describe("a Stop while the core is still loading", () => {
   /** Holds every core's load for good, and hands back how many have started. */
   function holdLoads(): () => number {

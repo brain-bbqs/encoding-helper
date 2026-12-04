@@ -3,7 +3,7 @@
 // wherever the reader chose to save it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy } from "../../src/lib/encoderRun";
 import { cli, resetState, state } from "../../src/lib/state";
 import type { VideoInfo } from "../../src/lib/types";
@@ -90,16 +90,13 @@ describe("inBrowserEncodeSection", () => {
   it("refuses an AV1 file before the save picker opens, and says so from the start", async () => {
     state.tracks = [AV1_TRACK];
     const { button, note, bar } = section();
-    const refusal =
-      "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be encoded " +
-      "here. The command runs as it is with ffmpeg installed on your own machine.";
-    expect(note.textContent).toBe(refusal);
+    expect(note.textContent).toBe(AV1_REFUSAL);
     note.textContent = "";
 
     button.click();
     await flush();
 
-    expect(note.textContent).toBe(refusal);
+    expect(note.textContent).toBe(AV1_REFUSAL);
     expect(pickSaveTarget).not.toHaveBeenCalled();
     expect(ensureFfmpegLoaded).not.toHaveBeenCalled();
     expect(runFfmpegEncode).not.toHaveBeenCalled();

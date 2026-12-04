@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cutInputs } from "../fixtures/runInputs";
-import { AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy, RunStopped } from "../../src/lib/encoderRun";
 import type { FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
@@ -61,11 +61,6 @@ beforeEach(() => {
   document.body.innerHTML = "";
   resetCliDefaults();
 });
-
-/** What every way into an encode of an AV1 file says instead (see lib/coreCodecs). */
-const AV1_REFUSAL =
-  "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be encoded " +
-  "here. The command runs as it is with ffmpeg installed on your own machine.";
 
 describe("renderEncodeTab", () => {
   it("renders nothing without a video track", () => {
