@@ -820,12 +820,16 @@ describe("the panes", () => {
 describe("an original this browser cannot decode", () => {
   const REASON = "this browser cannot decode H.265 / HEVC";
 
+  /** What the panes drew, through the stubbed 2D context (jsdom has none). */
+  let drawImage: ReturnType<typeof stubCanvasContext>["drawImage"];
+
   beforeEach(() => {
     state.originalUndecodable = REASON;
     frameAt = async (_seconds, track) => {
       if (track === state.videoTrack) throw new Error("This video track cannot be decoded by this browser.");
       return frameOf(320, 240);
     };
+    ({ drawImage } = stubCanvasContext());
   });
 
   /** The note in a pane, or null. */
@@ -834,7 +838,6 @@ describe("an original this browser cannot decode", () => {
   }
 
   it("says so in the Original pane, and draws the encode beside it", async () => {
-    const { drawImage } = stubCanvasContext();
     const host = hostSection();
     await loadSampled(host, 2);
     await flush();
