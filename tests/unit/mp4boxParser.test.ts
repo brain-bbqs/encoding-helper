@@ -431,8 +431,19 @@ describe("extractSampleAnalysis", () => {
       expect(keyframes(editedFile([edit(3000, 1024), edit(3000, 47104)]))).toEqual([0, 3, 6]);
     });
 
-    it("passes over an edit of no length, as mediabunny does", () => {
-      expect(keyframes(editedFile([edit(0, 5000), edit(0, -1), edit(9000, 1024)]))).toEqual([0, 3, 6]);
+    // mediabunny passed over such an entry until 1.56.0 and takes it as the edit since; ffmpeg's
+    // `-movflags frag_keyframe+delay_moov` writes exactly one, `[edit(0, 1024)]`.
+    it("takes an edit of no length as the edit, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(0, 5000), edit(0, -1), edit(9000, 1024)]))).toEqual([
+        (1024 - 5000) / 15360,
+        (47104 - 5000) / 15360,
+        (93184 - 5000) / 15360,
+      ]);
+      expect(keyframes(editedFile([edit(0, 1024)]))).toEqual([0, 3, 6]);
+      // The empty edit ahead of it still holds the video back, and the edits after it are not read.
+      expect(keyframes(editedFile([edit(100, -1), edit(0, 1024), edit(9000, 2048)]))).toEqual([0.1, 3.1, 6.1]);
+      // An empty edit of no length holds it back by nothing, and is not the edit.
+      expect(keyframes(editedFile([edit(0, -1), edit(9000, 1024)]))).toEqual([0, 3, 6]);
     });
 
     // mediabunny drops the whole list, the empty edit before it included.

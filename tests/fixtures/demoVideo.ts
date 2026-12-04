@@ -7,7 +7,8 @@
 // the Playwright global setup and kept out of git.
 //
 // It is deliberately shaped like the reference demo: thirty seconds, a three-second GOP, a CRF
-// encode (so the bitrate plot has a shape rather than a flat line), AAC audio, and faststart.
+// encode (so the bitrate plot has a shape rather than a flat line), AAC audio, and faststart. The
+// same video written as fragments sits beside it for the tests of how such files are read.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -23,15 +24,30 @@ export const FIXTURE_SECONDS = 30;
 
 const FIXTURE_FPS = 30;
 
+/** Builds the fixture if it is not already there, and returns its path. */
+export function buildFixtureVideo(): string {
+  return buildVideo(FIXTURE_PATH, "+faststart");
+}
+
 /**
- * Builds the fixture if it is not already there, and returns its path.
+ * The same video as ffmpeg's `-movflags frag_keyframe` writes it, built if it is not already there:
+ * a fragment from every keyframe, with no empty moov ahead of them, so the first fragment's samples
+ * (its first GOP, three seconds) are in the moov's own sample table and the rest in moof boxes after
+ * it. Returns its path.
+ */
+export function buildFragmentedFixtureVideo(): string {
+  return buildVideo(join(FIXTURE_DIR, "demo-reference-frag_keyframe.mp4"), "frag_keyframe");
+}
+
+/**
+ * Encodes the video to `path` with `movflags`, unless it is already there.
  *
  * ffmpeg is taken from FFMPEG_PATH or the PATH. It is a hard requirement rather than a skip: a
  * silently skipped suite is worse than a loud missing dependency, and this repository already needs
  * ffmpeg to generate the demo set it is standing in for.
  */
-export function buildFixtureVideo(): string {
-  if (existsSync(FIXTURE_PATH)) return FIXTURE_PATH;
+function buildVideo(path: string, movflags: string): string {
+  if (existsSync(path)) return path;
   mkdirSync(FIXTURE_DIR, { recursive: true });
   const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
   try {
@@ -83,8 +99,8 @@ export function buildFixtureVideo(): string {
         "-b:a",
         "64k",
         "-movflags",
-        "+faststart",
-        FIXTURE_PATH,
+        movflags,
+        path,
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
     );
@@ -94,5 +110,5 @@ export function buildFixtureVideo(): string {
         `PATH, or FFMPEG_PATH pointing at one.\n${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return FIXTURE_PATH;
+  return path;
 }

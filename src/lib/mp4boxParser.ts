@@ -107,12 +107,17 @@ export function declaresConstantBitrate(declared: DeclaredBitrate | null): boole
  * B-frames are the usual reason a file has one: its first frame sits two frames into the media, and
  * the edit list starts the video there, so the frame mp4box times at two frames is shown at zero.
  *
- * mediabunny's reading of the list, rule for rule, because it is what the A/B window decodes the
- * source with, and what the file's duration and every frame drawn are timed by. ffmpeg, which cuts
- * and encodes the stretches, reads a list of one edit the same way. An entry of no length is passed
- * over; empty edits ahead of the first real one hold the video back by their length, which is in the
- * movie's ticks and is moved into the track's before it is taken off; only the first real edit
- * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all.
+ * mediabunny's reading of the list, rule for rule (that of 1.66.5, the version package.json pins),
+ * because it is what the A/B window decodes the source with, and what the file's duration and every
+ * frame drawn are timed by. ffmpeg, which cuts and encodes the stretches, reads a list of one edit the
+ * same way. Empty edits ahead of the first real one hold the video back by their length, which is in
+ * the movie's ticks and is moved into the track's before it is taken off; only the first real edit
+ * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all. An entry of
+ * no length counts like any other: one with a media time is the edit (ffmpeg's `-movflags
+ * frag_keyframe+delay_moov` writes a list of just that), and an empty one holds the video back by
+ * nothing. mediabunny passed over such entries before 1.56.0; tests/unit/editListMirror.test.ts
+ * reads each kind of list through both this and mediabunny, so a version that changes the rule again
+ * fails there rather than moving the A/B pairing.
  */
 function editListTicks(
   mp4boxFile: ISOFile,
@@ -126,7 +131,6 @@ function editListTicks(
   if (!movieTimescale) return null;
   let emptyTicks = 0;
   for (const entry of entries) {
-    if (entry.segment_duration === 0) continue;
     if (entry.media_time === -1) {
       emptyTicks += entry.segment_duration;
       continue;
