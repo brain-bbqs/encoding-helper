@@ -298,6 +298,15 @@ describe("runWindows", () => {
     ]);
   });
 
+  // An edit list starting part-way into a GOP: the frames up to 1.7 s are shown, but decoded from
+  // the keyframe before zero, so the first stretch that can be cut out starts at 1.7 s.
+  it("never starts a stretch before the first keyframe at or after zero", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    state.keyframeTimestampsSec = [-1.3, 1.7, 4.7, 7.7, 10.7, 13.7, 16.7];
+    sampledEncode.segments = 3;
+    expect(runWindows().map((w) => w.startSeconds)).toEqual([1.7, 4.7, 10.7]);
+  });
+
   it("leaves the stretches where the sampler put them when there is no keyframe table", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     state.keyframeTimestampsSec = [];
@@ -327,15 +336,19 @@ describe("prepareRun", () => {
     expect(inputs.data.map((d) => d.byteLength)).toEqual([3, 3]);
     expect(fetchFile).toHaveBeenCalledWith(state.file);
     expect(core.writes).toEqual(["et_in.mp4"]);
+    // Each seek lands half way to the next keyframe, two seconds on, which ffmpeg takes back to the
+    // keyframe the stretch starts on (see buildCutArgs).
     expect(core.execs).toEqual([
       [
         "-y",
+        "-seek_timestamp",
+        "1",
         "-ss",
-        "0",
+        "1",
         "-i",
         "et_in.mp4",
         "-t",
-        "2",
+        "1",
         "-c",
         "copy",
         "-avoid_negative_ts",
@@ -344,12 +357,14 @@ describe("prepareRun", () => {
       ],
       [
         "-y",
+        "-seek_timestamp",
+        "1",
         "-ss",
-        "6",
+        "7",
         "-i",
         "et_in.mp4",
         "-t",
-        "2",
+        "1",
         "-c",
         "copy",
         "-avoid_negative_ts",
@@ -537,6 +552,41 @@ describe("prepareRun", () => {
     expect(core.writes).toEqual(["et_in.mov"]);
     expect(core.execs).toEqual([]);
     expect(ui.note.textContent).toBe("");
+  });
+
+  // ffmpeg's seek finds a keyframe by its decode time, here a quarter second before it is shown, and
+  // the cut seeks half way from there to the next keyframe's.
+  it("cuts by the times ffmpeg's seek finds the file's keyframes by", async () => {
+    state.keyframeSeekTimesSec = state.keyframeTimestampsSec.map((k) => k - 0.25);
+    const ui = controls();
+    await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(core.execs.map((args) => args.slice(3, 9))).toEqual([
+      ["-ss", "0.75", "-i", "et_in.mp4", "-t", "1.25"],
+      ["-ss", "6.75", "-i", "et_in.mp4", "-t", "1.25"],
+    ]);
+  });
+
+  // Keyframes a second apart under two-second stretches: a seek half way into the stretch would
+  // land in the next GOP, which ffmpeg cuts from, a whole GOP after the stretch's start.
+  it("seeks no further into a stretch than half way to the keyframe after its start", async () => {
+    state.keyframeTimestampsSec = Array.from({ length: 20 }, (_, i) => i);
+    const ui = controls();
+    await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(core.execs.map((args) => args.slice(3, 9))).toEqual([
+      ["-ss", "0.5", "-i", "et_in.mp4", "-t", "1.5"],
+      ["-ss", "6.5", "-i", "et_in.mp4", "-t", "1.5"],
+    ]);
+  });
+
+  // A short file trimmed part-way into its only GOP: every keyframe comes before zero, and a copy
+  // seeking anywhere in it takes the whole GOP from that keyframe, frames the file never shows
+  // included, where a trim after -i starts at the first frame at or after the time asked for.
+  it("trims the whole video itself when every keyframe comes before zero", async () => {
+    state.keyframeTimestampsSec = [-1.3];
+    const ui = controls();
+    const inputs = await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(inputs.preCut).toBe(false);
+    expect(core.execs).toEqual([]);
   });
 
   it("reads a remote source by its URL when there is no file in hand", async () => {

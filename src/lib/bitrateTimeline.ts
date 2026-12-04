@@ -73,7 +73,9 @@ export function computeBitrateTimeline(samples: SampleInfo[], durationSec: numbe
   let totalBytes = 0;
   for (const s of samples) {
     // A file whose last frame is presented at exactly the duration, or a hair past it, still
-    // belongs to the final window rather than off the end of the array.
+    // belongs to the final window rather than off the end of the array. The frames an edit list puts
+    // before zero are shown nowhere, but are decoded to show the first ones after it, so their bytes
+    // go to the first window.
     const i = Math.min(binCount - 1, Math.max(0, Math.floor(s.ctsSec / binSeconds)));
     bytes[i] += s.size;
     counts[i] += 1;

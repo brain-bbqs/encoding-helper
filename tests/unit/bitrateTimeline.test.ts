@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { evenSamples, sample } from "../fixtures/samples";
-import { computeBitrateTimeline, isEffectivelyConstant, MAX_BINS, MIN_BINS } from "../../src/lib/bitrateTimeline";
+import {
+  computeBitrateTimeline,
+  isEffectivelyConstant,
+  MAX_BINS,
+  MIN_BINS,
+  type BitrateTimeline,
+} from "../../src/lib/bitrateTimeline";
 
 describe("computeBitrateTimeline", () => {
   it("returns null with no samples", () => {
@@ -50,6 +56,16 @@ describe("computeBitrateTimeline", () => {
     const timeline = computeBitrateTimeline(samples, 10)!;
     expect(timeline.bins.reduce((n, b) => n + b.sampleCount, 0)).toBe(102);
     expect(timeline.bins[timeline.bins.length - 1].sampleCount).toBeGreaterThanOrEqual(2);
+  });
+
+  // An edit list starting part-way into a GOP presents the frames before it nowhere, but they are
+  // decoded to show the first ones after it, so their bytes are spent on the start of playback.
+  it("counts the frames an edit list puts before zero into the first window", () => {
+    const shown = evenSamples(300, 10, 1000);
+    const counts = (timeline: BitrateTimeline | null): number[] => timeline!.bins.map((b) => b.sampleCount);
+    const withHidden = counts(computeBitrateTimeline([sample(-0.2, 1000), sample(-0.1, 1000), ...shown], 10));
+    const without = counts(computeBitrateTimeline(shown, 10));
+    expect(withHidden).toEqual([without[0] + 2, ...without.slice(1)]);
   });
 
   it("finds the peak and the quiet window of a stream whose rate varies", () => {

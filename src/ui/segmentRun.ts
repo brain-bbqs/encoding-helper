@@ -9,13 +9,13 @@
 
 import { errorMessage } from "@brain-bbqs/utils";
 import { fetchFile } from "@ffmpeg/util";
-import { buildFfmpegArgs } from "../lib/cliCommand";
+import { buildCutArgs, buildFfmpegArgs } from "../lib/cliCommand";
 import { button, h } from "@brain-bbqs/ui";
 import { RunStopped, stopEncoderRun, throwIfStopped, type EncoderRun } from "../lib/encoderRun";
 import { parseFfmpegTimeSeconds, type FfmpegWorker } from "../lib/ffmpegEngine";
 import { drainWithPool, ffmpegPool, poolSizeFor } from "../lib/ffmpegPool";
 import { ensureMediabunny } from "../lib/mediabunny";
-import { snapToKeyframe } from "../lib/mp4boxParser";
+import { firstKeyframeFromZero, snapToKeyframe } from "../lib/mp4boxParser";
 import { extOf } from "../lib/save";
 import { windowsForRun } from "../lib/sizeEstimate";
 import { currentVideoInfo, sampledEncode, state } from "../lib/state";
@@ -179,25 +179,33 @@ function inputNameFor(source: SourceBytes): string {
 }
 
 /** The stretches the next run covers: the last run's where they still fit what the fields ask for
- * (see windowsForRun), each snapped to a keyframe so it can be cut out by copy. A file whose
- * container gave no keyframe table keeps the unsnapped starts, and the old whole-file trim is used. */
+ * (see windowsForRun), each snapped to a keyframe so it can be cut out by copy. A file with no
+ * keyframe to start one on (no keyframe table, or every keyframe before zero) keeps the unsnapped
+ * starts, and the old whole-file trim is used. */
 export function runWindows(): SampleWindow[] {
-  const snap = (seconds: number): number => snapToKeyframe(state.keyframeTimestampsSec, seconds);
   return windowsForRun(
     sampledEncode.sampled,
     state.duration ?? 0,
     sampledEncode.duration,
     sampledEncode.segments,
-    snap,
+    cutStart,
   );
 }
 
-/** Whether stretches can be cut out of the source ahead of encoding them. Needs the keyframe table:
- * without it a copy-cut lands wherever ffmpeg's own seek decides, which the A/B window's original
- * side would then be misaligned against. Which of the two a run does changes the command its
- * stretches are encoded with (see encodeSegment), so the measurement cache asks it too. */
+/** Where a stretch asked to start at `seconds` starts once it is snapped to what the loaded file can
+ * be cut at (see snapToKeyframe). */
+export function cutStart(seconds: number): number {
+  return snapToKeyframe(state.keyframeTimestampsSec, seconds);
+}
+
+/** Whether stretches can be cut out of the source ahead of encoding them. Needs a keyframe at or
+ * after zero to start them on: without one a copy-cut lands wherever ffmpeg's own seek decides, which
+ * the A/B window's original side would then be misaligned against, and a keyframe an edit list puts
+ * before zero takes the frames it never shows into the cut with it. Which of the two a run does
+ * changes the command its stretches are encoded with (see encodeSegment), so the measurement cache
+ * asks it too. */
 export function canCutSnippets(): boolean {
-  return state.keyframeTimestampsSec.length > 0;
+  return firstKeyframeFromZero(state.keyframeTimestampsSec) != null;
 }
 
 /**
@@ -277,27 +285,7 @@ async function cutSnippets(
       if (cutter.has(name)) continue;
       ui.note.textContent = "Cutting the sampled video out of the source…";
       await cutter.ensureInput(inputName, source.data);
-      const args = [
-        "-y",
-        // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
-        // file and throw away everything before the stretch asked for.
-        "-ss",
-        String(window.startSeconds),
-        "-i",
-        inputName,
-        "-t",
-        String(window.seconds),
-        "-c",
-        "copy",
-        // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into
-        // the source; this rebases them to zero, leaving a file that plays from its own beginning.
-        // Zero is the earlier stream's start, usually the audio's, whose packet at the stretch's
-        // start began before the keyframe, so the video can start a little after it: the encodes
-        // move it back (see encodeSegment).
-        "-avoid_negative_ts",
-        "make_zero",
-        name,
-      ];
+      const args = buildCutArgs(window, state.keyframeTimestampsSec, state.keyframeSeekTimesSec, inputName, name);
       cutter.setHandlers((msg) => logLine(ui.log, msg, "info"), null);
       logLine(ui.log, "$ ffmpeg " + args.join(" "), "success");
       await cutter.runToFile(args, name);
@@ -375,9 +363,10 @@ async function encodeSegment(
 /**
  * Readies everything a run encodes from: the stretches, and a file per stretch to read.
  *
- * Where the container gives up a keyframe table, each stretch is cut out once with a stream copy
- * and every encode reads that instead of the whole video. Where it does not, the whole video goes
- * in and each encode trims it itself, which is what the tab did before any of this.
+ * Where the container gives up a keyframe to start them on (see canCutSnippets), each stretch is cut
+ * out once with a stream copy and every encode reads that instead of the whole video. Where it does
+ * not, the whole video goes in and each encode trims it itself, which is what the tab did before any
+ * of this.
  */
 export async function prepareRun(
   run: EncoderRun,

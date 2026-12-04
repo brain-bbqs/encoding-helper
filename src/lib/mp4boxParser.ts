@@ -100,14 +100,56 @@ export function declaresConstantBitrate(declared: DeclaredBitrate | null): boole
   return declared != null && declared.avgBitrate > 0 && declared.avgBitrate === declared.maxBitrate;
 }
 
+/**
+ * Where a track's edit list starts it, in the track's ticks, or null when it has none that applies.
+ * `offset` is what every composition time is moved back by to become the time the frame is shown
+ * at; `delay` is how late the list shows its first frame, the empty edits ahead of it. x264's
+ * B-frames are the usual reason a file has one: its first frame sits two frames into the media, and
+ * the edit list starts the video there, so the frame mp4box times at two frames is shown at zero.
+ *
+ * mediabunny's reading of the list, rule for rule, because it is what the A/B window decodes the
+ * source with, and what the file's duration and every frame drawn are timed by. ffmpeg, which cuts
+ * and encodes the stretches, reads a list of one edit the same way. An entry of no length is passed
+ * over; empty edits ahead of the first real one hold the video back by their length, which is in the
+ * movie's ticks and is moved into the track's before it is taken off; only the first real edit
+ * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all.
+ */
+function editListTicks(
+  mp4boxFile: ISOFile,
+  trackId: number,
+  timescale: number,
+): { offset: number; delay: number } | null {
+  const moov = mp4boxFile.moov;
+  const entries = moov?.traks?.find((t) => t.tkhd?.track_id === trackId)?.edts?.elst?.entries ?? [];
+  // Without the movie's ticks the list's lengths cannot be read, so it is read as no list at all.
+  const movieTimescale = moov?.mvhd?.timescale;
+  if (!movieTimescale) return null;
+  let emptyTicks = 0;
+  for (const entry of entries) {
+    if (entry.segment_duration === 0) continue;
+    if (entry.media_time === -1) {
+      emptyTicks += entry.segment_duration;
+      continue;
+    }
+    if (entry.media_rate_integer !== 1 || entry.media_rate_fraction !== 0) return null;
+    const delay = Math.round((emptyTicks / movieTimescale) * timescale);
+    return { offset: entry.media_time - delay, delay };
+  }
+  return null;
+}
+
 // Sample table (decode order) + GOP / keyframe / B-frame analysis.
 export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number, timescale: number): SampleAnalysis {
   const info = mp4boxFile.getTrackSamplesInfo(videoTrackId);
   if (info.length === 0) throw new Error("No samples found in video track");
   const ts = timescale || 1;
+  const edit = editListTicks(mp4boxFile, videoTrackId, ts);
+  const offset = edit?.offset ?? 0;
   const samples: SampleInfo[] = info.map((s) => ({
     size: s.size,
-    ctsSec: s.cts / ts,
+    // Moved in ticks and only then turned into seconds, which is how mediabunny works it out, so a
+    // frame's time is the very number the A/B window and a stretch's start ask for it by.
+    ctsSec: (s.cts - offset) / ts,
     is_sync: !!s.is_sync,
   }));
   const keyframeDecodeIndices: number[] = [];
@@ -122,11 +164,21 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   }
   const hasBFrames = info.some((s) => s.cts !== s.dts);
 
-  // Keyframe timestamps in presentation order (sorted by CTS), for nearest-keyframe lookups.
-  const presentationOrder = samples.slice().sort((a, b) => a.ctsSec - b.ctsSec);
-  const keyframeTimestampsSec = presentationOrder.filter((s) => s.is_sync).map((s) => s.ctsSec);
+  // Keyframe times in presentation order, for nearest-keyframe lookups. One an edit list puts before
+  // zero is kept: nothing is shown there, but a seek to the frames after it still decodes from it.
+  const keyframes = keyframeDecodeIndices.slice().sort((a, b) => samples[a].ctsSec - samples[b].ctsSec);
+  const keyframeTimestampsSec = keyframes.map((i) => samples[i].ctsSec);
 
-  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec };
+  // ffmpeg's seek finds a keyframe by its decode time rather than by when it is shown, which on a
+  // B-frame file without an edit list is a couple of frames sooner. Under an edit list it counts
+  // decode times on from the first frame decoded among those the list shows, which it times at the
+  // list's start; without one, they are the file's own, which a fragmented file can start anywhere.
+  const delay = edit?.delay ?? 0;
+  const firstShown = samples.findIndex((s) => s.ctsSec >= delay / ts);
+  const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
+  const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
+
+  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec };
 }
 
 // Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).
@@ -146,7 +198,20 @@ export function nearestKeyframeAtOrBefore(keyframeTimestampsSec: number[], t: nu
   return ans;
 }
 
-/** The keyframe at or before `t`, or `t` itself when there is none: no table, or `t` before the first. */
+/**
+ * Where a stretch asked to start at `t` can be cut out from: the keyframe at or before `t`, or the
+ * first keyframe when `t` comes ahead of it, since nothing before that one can be copied out on its
+ * own. A keyframe before zero is never one: an edit list starting part-way into a GOP decodes the
+ * first frames from it but shows nothing before zero. `t` itself when no keyframe is at or after
+ * zero, where nothing can be cut out at all (see canCutSnippets).
+ */
 export function snapToKeyframe(keyframeTimestampsSec: number[], t: number): number {
-  return nearestKeyframeAtOrBefore(keyframeTimestampsSec, t) ?? t;
+  const before = nearestKeyframeAtOrBefore(keyframeTimestampsSec, t);
+  if (before != null && before >= 0) return before;
+  return firstKeyframeFromZero(keyframeTimestampsSec) ?? t;
+}
+
+/** The first keyframe at or after zero, the first a stretch can start on; null when there is none. */
+export function firstKeyframeFromZero(keyframeTimestampsSec: number[]): number | null {
+  return keyframeTimestampsSec.find((k) => k >= 0) ?? null;
 }

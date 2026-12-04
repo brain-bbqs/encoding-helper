@@ -43,11 +43,26 @@ declare module "mp4box" {
   }
 
   /**
-   * A `trak` and the chain down to its sample entries, named the way mp4box stores them. Every
-   * level is optional because a truncated or malformed file can leave any of them unparsed.
+   * One entry of a track's `elst` edit list: `segment_duration` of the presentation, in the movie's
+   * timescale (the `mvhd`'s), played from `media_time` into the track's media, in the track's own
+   * timescale, or nothing (an empty edit) where `media_time` is -1. The rate is a 16.16 fixed-point
+   * number read as two signed halves, so half speed comes out as 0 and -32768.
+   */
+  export interface MP4BoxEditListEntry {
+    segment_duration: number;
+    media_time: number;
+    media_rate_integer: number;
+    media_rate_fraction: number;
+  }
+
+  /**
+   * A `trak` and the chains down to its sample entries and its edit list, named the way mp4box
+   * stores them. Every level is optional because a truncated or malformed file can leave any of them
+   * unparsed, and most of a file's tracks carry no edit list at all.
    */
   export interface MP4BoxTrak {
     tkhd?: { track_id?: number };
+    edts?: { elst?: { entries?: MP4BoxEditListEntry[] } };
     mdia?: { minf?: { stbl?: { stsd?: { entries?: MP4BoxSampleEntry[] } } } };
   }
 
@@ -55,8 +70,9 @@ declare module "mp4box" {
     onReady: ((info: MP4BoxInfo) => void) | null;
     onError: ((error: string) => void) | null;
     boxes: MP4BoxBox[];
-    /** Set once the `moov` has been parsed, which onReady having fired implies. */
-    moov?: { traks?: MP4BoxTrak[] };
+    /** Set once the `moov` has been parsed, which onReady having fired implies. `mvhd.timescale` is
+     * the movie's own ticks per second, which the edit lists' durations are counted in. */
+    moov?: { mvhd?: { timescale?: number }; traks?: MP4BoxTrak[] };
     appendBuffer(data: ArrayBuffer & { fileStart: number }): number | undefined;
     flush(): void;
     getTrackSamplesInfo(trackId: number): MP4BoxSample[];

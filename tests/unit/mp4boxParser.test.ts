@@ -1,4 +1,4 @@
-import type { ISOFile, MP4BoxInfo, MP4BoxSampleEntry } from "mp4box";
+import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry } from "mp4box";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkedSource } from "../../src/lib/chunkedSource";
 import {
@@ -7,8 +7,10 @@ import {
   extractBoxTree,
   extractDeclaredBitrate,
   extractSampleAnalysis,
+  firstKeyframeFromZero,
   nearestKeyframeAtOrBefore,
   parseWithMp4Box,
+  snapToKeyframe,
 } from "../../src/lib/mp4boxParser";
 import type { BoxNode } from "../../src/lib/types";
 
@@ -44,6 +46,40 @@ describe("nearestKeyframeAtOrBefore", () => {
     expect(nearestKeyframeAtOrBefore([3], 3)).toBe(3);
     expect(nearestKeyframeAtOrBefore([3], 2.9)).toBeNull();
     expect(nearestKeyframeAtOrBefore([3], 3.1)).toBe(3);
+  });
+});
+
+describe("snapToKeyframe", () => {
+  it("snaps back to the keyframe at or before the second asked for", () => {
+    expect(snapToKeyframe([0, 2, 4.5, 10], 3.9)).toBe(2);
+    expect(snapToKeyframe([0, 2, 4.5, 10], 4.5)).toBe(4.5);
+  });
+
+  // A B-frame file without an edit list presents its first keyframe a couple of frames in, and a
+  // stretch started ahead of it had nothing to show for its first frames.
+  it("moves a start before the first keyframe up to it", () => {
+    expect(snapToKeyframe([1 / 15, 3 + 1 / 15], 0)).toBe(1 / 15);
+  });
+
+  // An edit list starting part-way into a GOP puts the keyframe the video is decoded from before
+  // zero, where nothing is shown, so no stretch can start there.
+  it("never starts a stretch on a keyframe before zero", () => {
+    expect(snapToKeyframe([-1.3, 1.7, 4.7], 3)).toBe(1.7);
+    expect(snapToKeyframe([-1.3, 1.7, 4.7], 0.5)).toBe(1.7);
+  });
+
+  it("takes the second asked for when no keyframe is at or after zero", () => {
+    expect(snapToKeyframe([], 5)).toBe(5);
+    expect(snapToKeyframe([-1.3], 3)).toBe(3);
+  });
+});
+
+describe("firstKeyframeFromZero", () => {
+  it("is the first keyframe at or after zero, or null when there is none", () => {
+    expect(firstKeyframeFromZero([-1.3, 0, 1.7])).toBe(0);
+    expect(firstKeyframeFromZero([-1.3, 1.7])).toBe(1.7);
+    expect(firstKeyframeFromZero([-1.3])).toBeNull();
+    expect(firstKeyframeFromZero([])).toBeNull();
   });
 });
 
@@ -296,5 +332,159 @@ describe("extractSampleAnalysis", () => {
 
   it("says so when the track has no samples at all", () => {
     expect(() => extractSampleAnalysis(fileOfSamples([]), 1, 600)).toThrow("No samples found");
+  });
+
+  // ffmpeg's seek goes by decode times, and a file without an edit list keeps its own: a fragmented
+  // one's first fragment can be anywhere, here 100 s in, with each frame shown a frame after it is
+  // decoded.
+  it("gives the times ffmpeg's seek finds the keyframes by as their decode times, with no edit list", () => {
+    const late = frames(8, 4).map((s) => ({ ...s, cts: s.cts + 60020, dts: s.dts + 60000 }));
+    const analysis = extractSampleAnalysis(fileOfSamples(late), 1, 600);
+    expect(analysis.keyframeTimestampsSec).toEqual([60020 / 600, 60100 / 600]);
+    expect(analysis.keyframeSeekTimesSec).toEqual([100, 60080 / 600]);
+  });
+
+  describe("under an edit list", () => {
+    /** One edit: `segment_duration` in the movie's ticks, `media_time` in the track's, rate 1. */
+    function edit(segmentDuration: number, mediaTime: number, rate = [1, 0]): MP4BoxEditListEntry {
+      return {
+        segment_duration: segmentDuration,
+        media_time: mediaTime,
+        media_rate_integer: rate[0],
+        media_rate_fraction: rate[1],
+      };
+    }
+
+    /**
+     * 270 frames of video at 30 fps in a track timed in 15360ths of a second, with a keyframe every
+     * 90 and every composition time two frames on from its decode time, the way x264 writes B-frames;
+     * `edits` is the track's edit list (none when null) under a movie timed in 1000ths of a second.
+     * A second track, the audio, carries `audioEdits`.
+     */
+    function editedFile(edits: MP4BoxEditListEntry[] | null, audioEdits: MP4BoxEditListEntry[] = []): ISOFile {
+      const samples = Array.from({ length: 270 }, (_, i) => ({
+        size: 1000,
+        cts: i * 512 + 1024,
+        dts: i * 512,
+        is_sync: i % 90 === 0,
+      }));
+      return {
+        getTrackSamplesInfo: () => samples,
+        moov: {
+          mvhd: { timescale: 1000 },
+          traks: [
+            { tkhd: { track_id: 2 }, edts: { elst: { entries: audioEdits } } },
+            { tkhd: { track_id: 1 }, ...(edits ? { edts: { elst: { entries: edits } } } : {}) },
+          ],
+        },
+      } as unknown as ISOFile;
+    }
+
+    const keyframes = (file: ISOFile): number[] => extractSampleAnalysis(file, 1, 15360).keyframeTimestampsSec;
+
+    /** The keyframes' times with no edit list applied: mp4box's own, two frames late. */
+    const RAW = [1024 / 15360, 47104 / 15360, 93184 / 15360];
+
+    // x264's B-frames put the first frame two frames into the media, and the edit list starts the
+    // video there, so that frame is presented at zero, as mediabunny and ffmpeg both present it.
+    it("moves every frame back by where the edit starts in the media", () => {
+      const analysis = extractSampleAnalysis(editedFile([edit(9000, 1024)]), 1, 15360);
+      expect(analysis.keyframeTimestampsSec).toEqual([0, 3, 6]);
+      expect(analysis.samples[0].ctsSec).toBe(0);
+      // Worked out in ticks and then divided, as mediabunny does, so a frame's time is the very
+      // number the A/B window asks for it by: 1536 / 15360 less 1024 / 15360 is a hair over it.
+      expect(analysis.samples[1].ctsSec).toBe(512 / 15360);
+      // Read off the table as it is, which reorders frames whatever the edit list says.
+      expect(analysis.hasBFrames).toBe(true);
+    });
+
+    it("presents the video late by the length of an empty edit ahead of it", () => {
+      expect(keyframes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      // Several empty edits hold it back by their lengths together.
+      expect(keyframes(editedFile([edit(50, -1), edit(50, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      // A tenth of a second is 1536 of the track's ticks.
+      expect(keyframes(editedFile([edit(100, -1), edit(9000, 0)]))).toEqual([
+        2560 / 15360,
+        48640 / 15360,
+        94720 / 15360,
+      ]);
+      // An empty edit's rate is never read: one marked 0 still holds the video back, as in mediabunny.
+      expect(keyframes(editedFile([edit(100, -1, [0, 0]), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+    });
+
+    // A frame's length in the movie's milliseconds is rarely a whole number of the track's ticks, and
+    // mediabunny and ffmpeg both take the nearest: 33 ms is 506.88 ticks and 42 ms 645.12.
+    it("rounds an empty edit's length to the nearest of the track's ticks, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(33, -1), edit(9000, 1024)]))[0]).toBe(507 / 15360);
+      expect(keyframes(editedFile([edit(42, -1), edit(9000, 1024)]))[0]).toBe(645 / 15360);
+    });
+
+    // The way `ffmpeg -ss 1.3 -i in.mp4 -c copy` trims a file: the edit starts 1.3 s into a GOP, so
+    // the keyframe that GOP is decoded from comes before zero, which a seek still has to start at.
+    it("keeps the keyframes an edit starting part-way into a GOP puts before zero", () => {
+      expect(keyframes(editedFile([edit(7700, 20992)]))).toEqual([-1.3, 1.7, 4.7]);
+    });
+
+    // mediabunny, which the A/B window reads the source with, reads only the first edit, and the
+    // window's original side is the one its stretches have to line up with.
+    it("follows only the first edit, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(3000, 1024), edit(3000, 47104)]))).toEqual([0, 3, 6]);
+    });
+
+    it("passes over an edit of no length, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(0, 5000), edit(0, -1), edit(9000, 1024)]))).toEqual([0, 3, 6]);
+    });
+
+    // mediabunny drops the whole list, the empty edit before it included.
+    it("ignores an edit list whose edit plays at another rate, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(100, -1), edit(4500, 1024, [2, 0])]))).toEqual(RAW);
+      // mediabunny stops at that edit rather than reading on to the next.
+      expect(keyframes(editedFile([edit(3000, 1024, [2, 0]), edit(9000, 47104)]))).toEqual(RAW);
+      // Half and one and a half times speed, whose half mp4box reads as -0.5 since it takes it as signed.
+      expect(keyframes(editedFile([edit(18000, 1024, [0, -32768])]))).toEqual(RAW);
+      expect(keyframes(editedFile([edit(6000, 1024, [1, -32768])]))).toEqual(RAW);
+    });
+
+    it("leaves the times alone with no edit list, or one of empty edits alone", () => {
+      expect(keyframes(editedFile(null))).toEqual(RAW);
+      expect(keyframes(editedFile([]))).toEqual(RAW);
+      expect(keyframes(editedFile([edit(100, -1)]))).toEqual(RAW);
+    });
+
+    it("reads only the video track's edit list", () => {
+      expect(keyframes(editedFile([edit(9000, 1024)], [edit(476, -1), edit(9000, 2048)]))).toEqual([0, 3, 6]);
+    });
+
+    // Without the movie's timescale an empty edit has no length in the track's ticks.
+    it("leaves the times alone when the movie has no timescale to place the edits by", () => {
+      const file = editedFile([edit(100, -1), edit(9000, 1024)]);
+      delete file.moov!.mvhd;
+      expect(keyframes(file)).toEqual(RAW);
+    });
+
+    describe("the times ffmpeg's seek finds the keyframes by", () => {
+      const seekTimes = (file: ISOFile): number[] => extractSampleAnalysis(file, 1, 15360).keyframeSeekTimesSec;
+
+      // Their decode times, two frames ahead of when they are shown, and what a seek has to be past.
+      it("are the decode times with no edit list", () => {
+        expect(seekTimes(editedFile(null))).toEqual([0, 3, 6]);
+      });
+
+      // ffmpeg times the first frame the list shows at the list's start, and counts every decode time
+      // on from there. Under x264's edit list, starting at the first frame, that is when each is shown.
+      it("are the keyframes' own times under an edit list starting at the first frame", () => {
+        expect(seekTimes(editedFile([edit(9000, 1024)]))).toEqual([0, 3, 6]);
+      });
+
+      it("are counted from the first frame shown under an edit starting part-way into a GOP", () => {
+        expect(seekTimes(editedFile([edit(7700, 20992)]))).toEqual([-1.3, 1.7, 4.7]);
+        // Part-way into a frame as well: the first one shown is the next, decoded at 20480.
+        expect(seekTimes(editedFile([edit(7700, 21000)]))).toEqual([-20480 / 15360, 25600 / 15360, 71680 / 15360]);
+      });
+
+      it("are held back by the length of an empty edit ahead of the list's first frame", () => {
+        expect(seekTimes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      });
+    });
   });
 });

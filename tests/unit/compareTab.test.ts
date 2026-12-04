@@ -130,6 +130,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     gopLengths: [],
     hasBFrames: false,
     keyframeTimestampsSec: Array.from({ length: 10 }, (_, i) => i * 2),
+    keyframeSeekTimesSec: Array.from({ length: 10 }, (_, i) => i * 2),
   }),
   extractDeclaredBitrate: () => null,
 }));
@@ -1286,6 +1287,24 @@ describe("running the sweep", () => {
     expect(runButton(panel).textContent).toBe("Run Matrix");
   });
 
+  // Earlier builds took a file's keyframe times straight off its sample table, which on a file with
+  // an edit list run later than the times it is played at (two frames, under x264's B-frames), and
+  // remembered stretches starting there. Taken up as they were, the cut would start on the keyframe
+  // before such a start and the A/B window's original side two frames after it.
+  it("starts a stretch an earlier build remembered on the keyframe it snaps to now", async () => {
+    loadClip();
+    sweepOf(["ultrafast"]);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 1, [{ startSeconds: 2 + 1 / 15, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 2, seconds: 2 }]);
+    expect(cuts()[0].slice(0, 5)).toEqual(["-y", "-seek_timestamp", "1", "-ss", "3"]);
+  });
+
   // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
   // refused, often nothing, and remembered it. A square remembered at 0 B was never encoded, so it
   // is encoded now, not read back.
@@ -1365,6 +1384,30 @@ describe("running the sweep", () => {
       expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
     },
   );
+
+  // A build before this one cut the same stretches with other arguments, which on some files copy
+  // other frames, and remembered the square under the command its stretches were encoded with alone.
+  // The cuts are part of what a square is remembered under now, so that square is measured again.
+  it("measures again a square remembered over stretches cut another way", async () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+    const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+      startVideoAtZero: true,
+    });
+    const key = measurementKey(await videoChecksum(state.source!), encode, [{ startSeconds: 0, seconds: 2 }]);
+    matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 1.9, elapsedMs: 5 });
+    await matrixCache.flush();
+
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
+    expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[false, 300]]);
+  });
 
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.
@@ -1534,7 +1577,9 @@ describe("running the sweep", () => {
     expect(sampledEncode.matrix.windows).toEqual([]);
     expect(sampledEncode.matrix.segmentStart).toBe(0);
     expect(sampledEncode.matrix.segmentLength).toBe(2);
-    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "0", "-t", "2"]));
+    // Seeking half way to the keyframe at 2 s, which ffmpeg takes back to the one at 0 (see
+    // buildCutArgs), for the stretch's 2 s.
+    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "1", "-t", "1"]));
     expect(abLoads[0].totals?.windows[0].startSeconds).toBe(0);
     expect(abLoads[0].totals?.windows[0].seconds).toBeCloseTo(1.9, 10);
     expect(panel.querySelector(".matrix-summary-figure")!.textContent).toBe("Best reduction");
@@ -2016,7 +2061,8 @@ describe("running the sweep", () => {
 
     await pressRun(panel);
     expect(cells.map((c) => c.status)).toEqual(["done"]);
-    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "0", "-t", "2"]));
+    // The stretch from 0 to 2 s (see buildCutArgs).
+    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "1", "-t", "1"]));
   });
 
   // The same Stop on a file measured before ends the run there too: nothing is read back from the

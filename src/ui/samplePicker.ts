@@ -74,8 +74,9 @@ export function samplePicker(): SamplePicker | null {
   wrap.append(trackPad);
 
   const start = (): number => clampWindowStart(sampledEncode.sampleStart, total, windowSeconds);
-  /** Where the encode actually begins: the cut is made at a keyframe. The preview frame and the run
-   * use this; the band and its readout still show the unsnapped start. */
+  /** Where the encode actually begins: the cut is made at a keyframe, the one at or before the band's
+   * start, or the first one where the band starts ahead of it. The preview frame and the run use
+   * this; the band and its readout still show the unsnapped start. */
   const snapped = (): number => snapToKeyframe(state.keyframeTimestampsSec, start());
 
   let sink: CanvasSink | null = null;
