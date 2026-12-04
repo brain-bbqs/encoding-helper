@@ -1385,6 +1385,30 @@ describe("running the sweep", () => {
     },
   );
 
+  // A build before this one cut the same stretches with other arguments, which on some files copy
+  // other frames, and remembered the square under the command its stretches were encoded with alone.
+  // The cuts are part of what a square is remembered under now, so that square is measured again.
+  it("measures again a square remembered over stretches cut another way", async () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+    const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+      startVideoAtZero: true,
+    });
+    const key = measurementKey(await videoChecksum(state.source!), encode, [{ startSeconds: 0, seconds: 2 }]);
+    matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 1.9, elapsedMs: 5 });
+    await matrixCache.flush();
+
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
+    expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[false, 300]]);
+  });
+
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.
   it("keeps the sweep going past a square that fails, then encodes it on its own when clicked", async () => {

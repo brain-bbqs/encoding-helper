@@ -7,7 +7,14 @@
 // command that setting comes to.
 
 import { errorMessage } from "@brain-bbqs/utils";
-import { buildFfmpegArgs, describeScale, encodedFileName, formatCliCommand, isDownscale } from "../lib/cliCommand";
+import {
+  buildCutArgs,
+  buildFfmpegArgs,
+  describeScale,
+  encodedFileName,
+  formatCliCommand,
+  isDownscale,
+} from "../lib/cliCommand";
 import { button, h } from "@brain-bbqs/ui";
 import { cmdBlock, section } from "../lib/dom";
 import {
@@ -415,14 +422,23 @@ async function fileChecksum(): Promise<string | null> {
   }
 }
 
-/** What one square is remembered under: this file, this command, these stretches. The command is
+/** What one square is remembered under: this file, these commands, these stretches. The command is
  * the one its stretches are encoded with, which moves the video of a stretch cut out beforehand back
- * to zero (see canCutSnippets), so a square measured without that is not read back for it. */
+ * to zero (see canCutSnippets), so a square measured without that is not read back for it. The cuts
+ * those stretches are copied out with are in it too: the same stretches cut another way are other
+ * frames, so a square measured over an earlier cut is measured again rather than read back. */
 function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
   const info = currentVideoInfo();
   if (!info) return null;
-  const args = buildFfmpegArgs(squareCli(cell), info, undefined, undefined, { startVideoAtZero: canCutSnippets() });
-  return measurementKey(checksum, args, matrixWindows());
+  const windows = matrixWindows();
+  const cut = canCutSnippets();
+  const args = buildFfmpegArgs(squareCli(cell), info, undefined, undefined, { startVideoAtZero: cut });
+  const cuts = cut
+    ? windows.flatMap((w) =>
+        buildCutArgs(w, state.keyframeTimestampsSec, state.keyframeSeekTimesSec, "in.mp4", "cut.mp4"),
+      )
+    : [];
+  return measurementKey(checksum, [...args, ...cuts], windows);
 }
 
 /**
