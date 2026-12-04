@@ -60,6 +60,7 @@ import { renderMatrixSummary, renderMatrixTable } from "./matrixPanel";
 import {
   acquireWorkers,
   canCutSnippets,
+  cutStart,
   dropWholeFileInput,
   encodeWindows,
   endRunUi,
@@ -389,7 +390,11 @@ async function sweepWindows(run: EncoderRun): Promise<SampleWindow[]> {
       ? await matrixCache.recallWindows(checksum, sampledEncode.duration, sampledEncode.segments)
       : null;
   throwIfAbandoned(run);
-  const windows = remembered ?? fresh;
+  // Snapped again: a build before this one timed keyframes off the sample table without the file's
+  // edit list, and so remembered stretches starting a few frames after the keyframes the cut starts
+  // on (two frames, under x264's B-frames), which the A/B window's original side would have shown.
+  // A stretch that already starts on a keyframe stays where it is.
+  const windows = remembered?.map((w) => ({ ...w, startSeconds: cutStart(w.startSeconds) })) ?? fresh;
   if (checksum) matrixCache.rememberWindows(checksum, sampledEncode.duration, sampledEncode.segments, windows);
   return windows;
 }

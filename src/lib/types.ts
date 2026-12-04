@@ -57,6 +57,11 @@ export interface MediabunnyMetadata {
 /** One sample (frame) in decode order, as read out of mp4box's sample table. */
 export interface SampleInfo {
   size: number;
+  /**
+   * When the frame is shown, in seconds: its composition time moved by the track's edit list, so it
+   * is on the clock mediabunny and ffmpeg play the file by, rather than mp4box's raw time, which runs
+   * two frames late on x264's B-frames. Frames an edit list skips come out before zero.
+   */
   ctsSec: number;
   is_sync: boolean;
 }
@@ -75,6 +80,7 @@ export interface SampleAnalysis {
   samples: SampleInfo[];
   gopLengths: number[];
   hasBFrames: boolean;
+  /** The keyframes' times (see SampleInfo.ctsSec) in presentation order, any before zero included. */
   keyframeTimestampsSec: number[];
 }
 

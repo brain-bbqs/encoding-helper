@@ -2,7 +2,7 @@
 // ffmpeg.wasm.
 
 import { FALLBACK_FPS } from "./format";
-import type { CliState, MatrixQuality, Scaler, VideoInfo } from "./types";
+import type { CliState, MatrixQuality, SampleWindow, Scaler, VideoInfo } from "./types";
 
 export const CRF_MAP: Record<MatrixQuality, number> = {
   lossless: 0,
@@ -143,7 +143,7 @@ export function encodedFileName(sourceFormat: string | null | undefined, base = 
 /** What a command is for, where that changes it beyond the settings. */
 export interface FfmpegArgsOptions {
   /**
-   * The input is a stretch copy-cut out of the source (see segmentRun's cutSnippets), whose video
+   * The input is a stretch copy-cut out of the source (see buildCutArgs), whose video
    * can start a little after zero: the cut keeps each stream from its own packet at or before the
    * stretch's start, the audio's begins earlier than the keyframe the video is cut at (20ms earlier on
    * a 29.97 fps file cut at 17.017s), and the cut is rebased on the earlier of the two. Encoded at a
@@ -204,6 +204,55 @@ export function buildFfmpegArgs(
   else args.push("-an");
   args.push(outName || encodedFileName("MP4"));
   return args;
+}
+
+/**
+ * The stream copy that cuts `window` out of the source, `inName`, into `outName` ahead of its
+ * encodes (see segmentRun's cutSnippets). The stretch starts on one of `keyframeTimestampsSec` (see
+ * snapToKeyframe), and both are on the clock the file is played by: mediabunny's, and ffmpeg's once
+ * it is told to seek by the file's own timestamps.
+ */
+export function buildCutArgs(
+  window: SampleWindow,
+  keyframeTimestampsSec: number[],
+  inName: string,
+  outName: string,
+): string[] {
+  // How far past the keyframe the seek lands: half way to the next one, or half the stretch where
+  // that comes first. ffmpeg goes back to the keyframe from a seek anywhere in its GOP, and the copy
+  // keeps every packet from there on, so this cuts the same packets a seek on the keyframe would.
+  // That seek was taken a whole GOP back wherever ffmpeg seeks by a time a little later than the one
+  // mediabunny shows the keyframe at: a file whose edit list starts part-way into a GOP, which is how
+  // `ffmpeg -ss … -c copy` trims one, and a fragmented file written with negative composition offsets.
+  const next = keyframeTimestampsSec.find((k) => k > window.startSeconds);
+  const into = Math.min(next != null ? next - window.startSeconds : Infinity, window.seconds) / 2;
+  return [
+    "-y",
+    // The seek is to a time on the file's own clock, as the stretch's start is, rather than one
+    // counted from the file's first timestamp: a video-only file whose edit list starts the video late
+    // has its first timestamp there, and every cut of it landed that much later than asked.
+    "-seek_timestamp",
+    "1",
+    // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
+    // file and throw away everything before the stretch asked for.
+    "-ss",
+    String(window.startSeconds + into),
+    "-i",
+    inName,
+    // Short by as much as the seek was moved on, so the cut still ends where the stretch does.
+    "-t",
+    String(window.seconds - into),
+    "-c",
+    "copy",
+    // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into
+    // the source; this rebases them to zero, leaving a file that plays from its own beginning.
+    // Zero is the earlier stream's start, usually the audio's, whose packet at the stretch's
+    // start began before the keyframe, so the video can start a little after it: the encodes
+    // move it back (see FfmpegArgsOptions.startVideoAtZero).
+    "-avoid_negative_ts",
+    "make_zero",
+    outName,
+  ];
 }
 
 export function formatCliCommand(args: string[]): string {

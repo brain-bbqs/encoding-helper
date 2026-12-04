@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { BASE_CLI } from "../fixtures/state";
 import {
+  buildCutArgs,
   buildFfmpegArgs,
   computeGop,
   CRF_MAP,
@@ -235,6 +236,46 @@ describe("buildFfmpegArgs", () => {
     const defaults = buildFfmpegArgs(baseCli(), info);
     expect(defaults).toContain("in.mp4");
     expect(defaults).toContain("video-reencoded.mp4");
+  });
+});
+
+describe("buildCutArgs", () => {
+  /** Where the cut of `window` seeks to and how long it runs for, given the file's keyframes. */
+  function seekAndLength(window: { startSeconds: number; seconds: number }, keyframes: number[]): string[] {
+    const args = buildCutArgs(window, keyframes, "in.mp4", "cut.mp4");
+    return [args[args.indexOf("-ss") + 1], args[args.indexOf("-t") + 1]];
+  }
+
+  it("copies the stretch out without decoding it, seeking ahead of the input on the file's own clock", () => {
+    expect(buildCutArgs({ startSeconds: 6, seconds: 2 }, [0, 2, 4, 6, 8, 10], "in.mp4", "cut.mp4")).toEqual([
+      "-y",
+      "-seek_timestamp",
+      "1",
+      "-ss",
+      "7",
+      "-i",
+      "in.mp4",
+      "-t",
+      "1",
+      "-c",
+      "copy",
+      "-avoid_negative_ts",
+      "make_zero",
+      "cut.mp4",
+    ]);
+  });
+
+  // ffmpeg goes back to the keyframe from a seek anywhere in its GOP and the copy keeps every packet
+  // from there on, so a seek part-way in cuts what one on the keyframe would; on a file whose edit
+  // list starts part-way into a GOP, a seek on the keyframe was taken a whole GOP back.
+  it("seeks half way to the next keyframe, and ends the cut where the stretch ends", () => {
+    expect(seekAndLength({ startSeconds: 12, seconds: 2 }, [0, 3, 6, 9, 12, 15])).toEqual(["13", "1"]);
+    expect(seekAndLength({ startSeconds: 1.5, seconds: 2 }, [-1.5, 1.5, 2.5])).toEqual(["2", "1.5"]);
+  });
+
+  it("goes no further than half way into the stretch when the next keyframe is beyond it, or there is none", () => {
+    expect(seekAndLength({ startSeconds: 0, seconds: 2 }, [0, 10])).toEqual(["1", "1"]);
+    expect(seekAndLength({ startSeconds: 10, seconds: 3 }, [0, 10])).toEqual(["11.5", "1.5"]);
   });
 });
 
