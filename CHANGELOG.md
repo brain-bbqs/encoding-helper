@@ -4,7 +4,7 @@
 
 #### 🐛 Bug Fix
 
-- AV1 videos are refused up front, failed encodes say why without breaking later ones, and Side-by-Side plays the encode when the browser cannot decode the original ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- In-browser encodes refuse AV1 up front, failures say why without breaking later encodes, and Side-by-Side plays the encode when the browser cannot decode the original ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
 
 ## 1.5.29
 
