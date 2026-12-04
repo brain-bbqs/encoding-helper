@@ -568,7 +568,7 @@ describe("prepareRun", () => {
 
   // A short file trimmed part-way into its only GOP: every keyframe comes before zero, and a copy
   // seeking anywhere in it takes the whole GOP from that keyframe, frames the file never shows
-  // included, where a trim after -i starts on the very frame asked for.
+  // included, where a trim after -i starts at the first frame at or after the time asked for.
   it("trims the whole video itself when every keyframe comes before zero", async () => {
     state.keyframeTimestampsSec = [-1.3];
     const ui = controls();
