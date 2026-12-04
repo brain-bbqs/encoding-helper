@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{n as t,r as n,t as r}f
 
 #### 🐛 Bug Fix
 
-- Side-by-Side no longer pairs encoded frames with the wrong original frames on B-frame or trimmed videos, and the seeking test's keyframe distances are now correct ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Side-by-Side no longer pairs encoded frames with the wrong original frames on B-frame or trimmed videos, and the seeking test's keyframe distances are now correct ([#105](https://github.com/brain-bbqs/encoding-helper/pull/105))
 
 ## 1.5.28
 
