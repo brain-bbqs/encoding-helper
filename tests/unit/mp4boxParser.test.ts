@@ -408,6 +408,8 @@ describe("extractSampleAnalysis", () => {
         48640 / 15360,
         94720 / 15360,
       ]);
+      // An empty edit's rate is never read: one marked 0 still holds the video back, as in mediabunny.
+      expect(keyframes(editedFile([edit(100, -1, [0, 0]), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
     });
 
     // A frame's length in the movie's milliseconds is rarely a whole number of the track's ticks, and
