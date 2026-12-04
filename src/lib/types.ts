@@ -281,7 +281,8 @@ export interface SampledEncodeState {
   /** How many stretches of `duration` the sweep asks the sampler for, which places each at random and
    * fits fewer into a file too short for them all (see pickSampleWindows). */
   segments: number;
-  /** The stretches the loaded comparison actually covered, with their measured lengths. */
+  /** The stretches the loaded comparison covered, at the seconds it was measured over (see
+   * matrixCellWindows). */
   windows: SampleWindow[];
   /** The stretches a run asks the encoder for: the sampler's picks, snapped to keyframes. Kept
    * across runs so two settings are compared over the same seconds (and the cut snippets are still

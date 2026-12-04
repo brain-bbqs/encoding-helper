@@ -2988,6 +2988,41 @@ describe("a run across a file change", () => {
     expect(fetchFile).toHaveBeenCalledTimes(2);
   });
 
+  // Without a keyframe table every run writes the whole video into the core under one name. Loading
+  // a sweep's winner into the A/B window is not the core's work, so a file load cannot cut it short:
+  // the old sweep catching up from it once the next file's sweep has written its own copy there
+  // leaves that copy be.
+  it("leaves the next file's video in the core when a sweep stopped while loading its winner catches up", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { els, loader } = mountLoader();
+    await loader.loadFile(new File([CLIP_BYTES], "a.mp4"));
+    state.keyframeTimestampsSec = [];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    runButton(els.panels.compare).click();
+    await vi.waitFor(() => expect(settleAbLoad).not.toBeNull(), WAIT);
+    const oldLoad = settleAbLoad!;
+    settleAbLoad = null;
+
+    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    state.keyframeTimestampsSec = [];
+    const [firstCore] = ffmpegPool(1);
+    sweepOf(["superfast"]);
+    core.exec = (args) => (args.includes("-crf") ? new Promise<void>(() => {}) : Promise.resolve());
+    runButton(els.panels.compare).click();
+    await vi.waitFor(() => expect(encodes()).toHaveLength(2), WAIT);
+    expect(firstCore.has("et_in.mp4")).toBe(true);
+
+    oldLoad.resolve();
+    await flush();
+    await flush();
+
+    expect(firstCore.has("et_in.mp4")).toBe(true);
+    stopButton(els.panels.compare).click();
+    await vi.waitFor(() => expect(runButton(els.panels.compare).disabled).toBe(false), WAIT);
+    expect(runNote(els.panels.compare).textContent).toBe("Stopped: 0 of 1 encoded");
+  });
+
   // A square is being encoded again for the A/B window, still reading the file (a URL downloading,
   // say), when another file is loaded and swept. When the old read comes back, the square the next
   // file's sweep chose stays chosen: the ring the stopped run would put back was the old grid's.

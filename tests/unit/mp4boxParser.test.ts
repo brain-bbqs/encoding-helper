@@ -13,6 +13,7 @@ import {
   snapToKeyframe,
 } from "../../src/lib/mp4boxParser";
 import type { BoxNode } from "../../src/lib/types";
+import { capArguments } from "./helpers/arguments";
 
 // The parser drives mp4box rather than implementing it, so the file object it is handed is a stub:
 // what these cases pin down is the feeding loop around it, not mp4box's own box parsing.
@@ -344,15 +345,20 @@ describe("extractSampleAnalysis", () => {
   });
 
   // A day of 30 fps video is 2.6 million samples, which spread into one call's arguments run out of
-  // stack.
+  // stack; the cap stands in for the engine's at a size a test can reach.
   it("reads the decode lag off a sample table too long to spread into one call", () => {
-    const long = Array.from({ length: 500_000 }, (_, i) => ({
-      size: 1,
-      cts: i === 499_999 ? i * 20 - 40 : i * 20,
-      dts: i * 20,
-      is_sync: i % 30 === 0,
-    }));
-    expect(extractSampleAnalysis(fileOfSamples(long), 1, 600).decodeLagSec).toBe(40 / 600);
+    const restore = capArguments(1_000);
+    try {
+      const long = Array.from({ length: 5_000 }, (_, i) => ({
+        size: 1,
+        cts: i === 4_999 ? i * 20 - 40 : i * 20,
+        dts: i * 20,
+        is_sync: i % 30 === 0,
+      }));
+      expect(extractSampleAnalysis(fileOfSamples(long), 1, 600).decodeLagSec).toBe(40 / 600);
+    } finally {
+      restore();
+    }
   });
 
   it("reads a missing timescale as ticks, rather than dividing by zero", () => {
