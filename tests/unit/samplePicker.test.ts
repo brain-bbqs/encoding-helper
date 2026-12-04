@@ -296,6 +296,19 @@ describe("samplePicker", () => {
     expect(ensureMediabunny).not.toHaveBeenCalled();
   });
 
+  // Known at load (see fileLoading), so the picture is not asked for: the note says why there is none.
+  it("says why there is no picture for a video this browser cannot decode, without decoding", async () => {
+    state.originalUndecodable = "this browser cannot decode H.265 / HEVC";
+    const p = picker();
+    key(p.band, "ArrowRight");
+    await flush();
+
+    expect(p.note.textContent).toBe("No preview to scan: this browser cannot decode H.265 / HEVC.");
+    expect(ensureMediabunny).not.toHaveBeenCalled();
+    expect(getCanvas).not.toHaveBeenCalled();
+    expect(sampledEncode.sampleStart).toBe(1);
+  });
+
   it("keeps the track usable when the browser will not decode the video", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     getCanvas.mockRejectedValue(new Error("unsupported codec"));

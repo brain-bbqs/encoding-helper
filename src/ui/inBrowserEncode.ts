@@ -8,12 +8,13 @@
 import { errorMessage, fmtBytes } from "@brain-bbqs/utils";
 import { fetchFile } from "@ffmpeg/util";
 import { buildFfmpegArgs, encodedFileName } from "../lib/cliCommand";
+import { coreDecodeRefusal } from "../lib/coreCodecs";
 import { factGrid, section } from "../lib/dom";
 import { claimEncoder, releaseEncoder, RunStopped, throwIfStopped } from "../lib/encoderRun";
 import { defaultFfmpegWorker, ensureFfmpegLoaded, runFfmpegEncode, setFfmpegHandlers } from "../lib/ffmpegEngine";
 import { baseNameOf, downloadBlob, extOf, pickSaveTarget, type SaveTarget } from "../lib/save";
 import { fmtChangeFactor, fmtSignedChange } from "../lib/sizeEstimate";
-import { cli, state } from "../lib/state";
+import { cli, state, videoTrackInfo } from "../lib/state";
 import type { FactRow, ReencodeResult, VideoInfo } from "../lib/types";
 import { clearLog, engineBox, type EngineBox, finishFill, logLine, resetProgressFill } from "./formControls";
 
@@ -22,6 +23,8 @@ export function inBrowserEncodeSection(info: VideoInfo): HTMLElement {
   const sec = section(`${encodeVerb()} the Entire File Here`);
 
   const box = engineBox(`${encodeVerb()} and Save`);
+  // Said before anything is pressed, as the sample runs' notes say it (see refuseUndecodableSource).
+  box.note.textContent = coreDecodeRefusal(videoTrackInfo()) ?? "";
   sec.append(box.el);
   box.button.addEventListener("click", () => void encodeWholeFile(info, box));
   return sec;
@@ -51,8 +54,16 @@ export function wholeFileResultTitle(): string {
  * Where to save is asked first, before anything here awaits: the browser opens its save picker only
  * while the press that asks for it is still the reader's own doing, which an encode of any length
  * outlasts, and asked afterwards it refused and the output fell back to a download.
+ *
+ * A file the in-browser ffmpeg cannot decode is refused before that, so no file is picked only to be
+ * left empty.
  */
 async function encodeWholeFile(info: VideoInfo, box: EngineBox): Promise<void> {
+  const refusal = coreDecodeRefusal(videoTrackInfo());
+  if (refusal) {
+    box.note.textContent = refusal;
+    return;
+  }
   const run = claimEncoder("Reencode with FFmpeg", false, box.note);
   if (!run) return;
   run.workers.add(defaultFfmpegWorker);

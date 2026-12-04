@@ -73,6 +73,7 @@ import {
   endRunUi,
   onRunPress,
   prepareRun,
+  refuseUndecodableSource,
   reportRunFailure,
   runControls,
   runWindows,
@@ -129,6 +130,9 @@ export function renderCompareTab(panel: HTMLElement): void {
   sec.append(sampleFields("et"));
 
   const { nodes: runNodes, ui: runUi } = runControls(runActionLabel);
+  // Said before anything is pressed, since nothing pressed here could encode it (each press says so
+  // again).
+  refuseUndecodableSource(runUi.note);
   const matrixSec = h("div", "section matrix-section");
   matrixSec.style.display = "none";
   const resultSec = h("div", "section");
@@ -344,6 +348,7 @@ async function runMatrix(ui: MatrixUi): Promise<void> {
     ui.note.textContent = "Tick at least one quality level and one preset first.";
     return;
   }
+  if (refuseUndecodableSource(ui.note)) return;
   // Taken before the file is read to sample it, which for a URL can be seconds of reading: nothing
   // else may start encoding in that gap.
   const run = claimEncoder("Compare Quality", true, ui.note);
@@ -548,6 +553,7 @@ function queueRetry(cell: MatrixCell, queue: ActiveQueue, ui: MatrixUi, repaint:
 
 /** Runs the squares that never produced a size, in place, keeping everything the sweep measured. */
 async function retryCells(cells: MatrixCell[], ui: MatrixUi): Promise<void> {
+  if (refuseUndecodableSource(ui.note)) return;
   const run = claimEncoder("Compare Quality", true, ui.note);
   if (!run) return;
   await encodeCells(run, cells, ui, false);
@@ -601,6 +607,20 @@ function sweepNote(progress: ReturnType<typeof matrixProgress>): string {
         (progress.failed ? `, ${progress.failed} failed` : "") +
         (progress.skipped ? `, ${progress.skipped} skipped` : "")
     : "";
+}
+
+/**
+ * The line under the bar once a sweep has encoded nothing at all. When every square failed with the
+ * same exit, what ffmpeg said is the only clue there is, and the general advice would point away from
+ * it: a file the core cannot decode fails every preset alike. Anything else (a crash, or squares that
+ * failed in different ways) keeps the advice.
+ */
+function nothingEncodedNote(cells: MatrixCell[]): string {
+  const errors = new Set(cells.filter((c) => c.status === "failed").map((c) => c.error));
+  const [error] = errors;
+  return errors.size === 1 && error?.startsWith("ffmpeg exited with code")
+    ? `No combination produced an encode: ${error}`
+    : "No combination produced an encode. Try faster presets or a shorter segment.";
 }
 
 /**
@@ -726,7 +746,7 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
 
     const best = bestReductionCell(matrix.cells);
     if (!best) {
-      ui.note.textContent = "No combination produced an encode. Try faster presets or a shorter segment.";
+      ui.note.textContent = nothingEncodedNote(matrix.cells);
       ui.progress.style.display = "none";
       return;
     }
@@ -798,6 +818,8 @@ let selecting: EncoderRun | null = null;
  * outputs only loads into the window, which is over before a bar could say anything.
  */
 async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
+  // A square still holding its outputs only loads into the window, which needs no encode.
+  if (!cell.blobs && refuseUndecodableSource(ui.note)) return;
   const run = claimEncoder("Compare Quality", false, ui.note);
   if (!run) return;
   const fill = cell.blobs ? null : startRunUi(ui, run);

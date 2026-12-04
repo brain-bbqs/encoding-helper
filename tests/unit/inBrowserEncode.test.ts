@@ -3,7 +3,7 @@
 // wherever the reader chose to save it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetCliDefaults } from "../fixtures/state";
+import { AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy } from "../../src/lib/encoderRun";
 import { cli, resetState, state } from "../../src/lib/state";
 import type { VideoInfo } from "../../src/lib/types";
@@ -85,6 +85,34 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("inBrowserEncodeSection", () => {
+  // The in-browser core cannot decode AV1. The refusal comes before the save picker is asked for,
+  // since a file picked to save into would only be left empty.
+  it("refuses an AV1 file before the save picker opens, and says so from the start", async () => {
+    state.tracks = [AV1_TRACK];
+    const { button, note, bar } = section();
+    const refusal =
+      "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be encoded " +
+      "here. The command runs as it is with ffmpeg installed on your own machine.";
+    expect(note.textContent).toBe(refusal);
+    note.textContent = "";
+
+    button.click();
+    await flush();
+
+    expect(note.textContent).toBe(refusal);
+    expect(pickSaveTarget).not.toHaveBeenCalled();
+    expect(ensureFfmpegLoaded).not.toHaveBeenCalled();
+    expect(runFfmpegEncode).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+    expect(button.disabled).toBe(false);
+    expect(bar.style.display).not.toBe("block");
+  });
+
+  it("leaves the note empty for a file the core can decode", () => {
+    state.tracks = [VIDEO_TRACK];
+    expect(section().note.textContent).toBe("");
+  });
+
   it("names itself for what actually happens to this file", () => {
     expect(section().el.textContent).toContain("Reencode the Entire File Here");
     document.body.innerHTML = "";

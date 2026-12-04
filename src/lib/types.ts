@@ -309,6 +309,13 @@ export interface AppState {
   file: File | null;
   input: Input | null;
   videoTrack: InputVideoTrack | null;
+  /**
+   * Why this browser cannot show the loaded video's own frames, as a clause to finish a sentence with
+   * ("this browser cannot decode H.265 / HEVC"), or null when it can. Asked once as the file loads,
+   * so the A/B window's original pane, the sample picker's preview and the seeking test each say so
+   * rather than finding out frame by frame.
+   */
+  originalUndecodable: string | null;
   format: string | null;
   mimeType: string | null;
   duration: number | null;

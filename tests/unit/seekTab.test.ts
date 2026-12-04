@@ -303,6 +303,24 @@ describe("the seeking test run", () => {
     expect(sinksOpened).toHaveLength(0);
   });
 
+  // Known at load (see fileLoading): the run says why there is nothing to time instead of asking for
+  // a hundred frames that would each fail.
+  it("says why it cannot run on a video this browser cannot decode, decoding nothing", async () => {
+    loadClip();
+    state.originalUndecodable = "this browser cannot decode H.265 / HEVC";
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const panel = renderTab();
+    await run(panel, "5");
+
+    const errorMsg = document.getElementById("errorMsg")!;
+    expect(errorMsg.textContent).toBe("Seeking test failed: this browser cannot decode H.265 / HEVC");
+    expect(errorMsg.style.display).toBe("block");
+    expect(sinksOpened).toHaveLength(0);
+    expect(decodeRequests).toEqual([]);
+    expect(state.seekResults).toBeNull();
+    expect(panel.querySelector<HTMLButtonElement>("#runSeekBtn")!.disabled).toBe(false);
+  });
+
   // A run that dies half-way keeps nothing: a partial run would be read as the whole file's.
   it("keeps no results from a run the decoder gave up on part-way", async () => {
     loadClip();

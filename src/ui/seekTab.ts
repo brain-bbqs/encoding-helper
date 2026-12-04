@@ -155,6 +155,8 @@ async function runSeekingTest(
     const mb = await ensureMediabunny();
     if (!current()) return;
     if (!state.videoTrack) throw new Error("No video track loaded");
+    // Known since the file loaded (see AppState.originalUndecodable): every decode would fail.
+    if (state.originalUndecodable) throw new Error(state.originalUndecodable);
     const sink = new mb.CanvasSink(state.videoTrack, { poolSize: 2 });
     const duration = state.duration ?? 0;
     const results: SeekResult[] = [];

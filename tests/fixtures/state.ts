@@ -1,5 +1,6 @@
-// Fixtures the unit tests share for the app's state: the video track most tabs are rendered over,
-// the command builder's defaults, and the reset that puts both back between tests.
+// Fixtures the unit tests share for the app's state: the video track most tabs are rendered over (and
+// an AV1 one the in-browser ffmpeg refuses), the command builder's defaults, and the reset that puts
+// both back between tests.
 
 import { cli, resetState } from "../../src/lib/state";
 import type { CliState, TrackInfo } from "../../src/lib/types";
@@ -17,6 +18,10 @@ export const VIDEO_TRACK: TrackInfo = {
   displayWidth: 640,
   displayHeight: 480,
 };
+
+/** The same track in AV1, as mediabunny describes an SVT-AV1 encode, which the in-browser ffmpeg
+ * cannot decode. */
+export const AV1_TRACK: TrackInfo = { ...VIDEO_TRACK, codec: "av1", codecString: "av01.0.00M.08" };
 
 /** The command builder as it starts up: a copy of the app's own `cli`, taken when this module loads
  * and before any test has edited it, so there is no second list of defaults to fall out of step. */

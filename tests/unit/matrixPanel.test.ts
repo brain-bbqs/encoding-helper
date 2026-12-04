@@ -223,6 +223,19 @@ describe("renderMatrixTable", () => {
     expect(button.title).toBe("low (CRF 32), ultrafast: ffmpeg.wasm crashed part-way through. Click to try it again.");
   });
 
+  // The crash messages end on a full stop of their own, which the sentence after the reason doubled.
+  it("ends a reason that has its own full stop on one", () => {
+    const failed = cells();
+    failed[2].status = "failed";
+    failed[2].error = "The encoder has been reset, so the next run starts from a fresh core.";
+    const button = cellButtons(renderMatrixTable({ cells: failed }))[2];
+    const said =
+      "low (CRF 32), ultrafast: The encoder has been reset, so the next run starts from a fresh core. " +
+      "Click to try it again.";
+    expect(button.title).toBe(said);
+    expect(button.getAttribute("aria-label")).toBe(said);
+  });
+
   it("offers a failed square as a retry, and hands it back when clicked", () => {
     const failed = cells();
     failed[2].status = "failed";

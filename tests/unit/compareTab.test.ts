@@ -1,7 +1,8 @@
 import { mountHtml, readIndexHtml } from "@brain-bbqs/test-utils/vitest";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_ENCODE_LOG, AV1_EXIT_REASON } from "../fixtures/ffmpegLogs";
+import { AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { buildFfmpegArgs } from "../../src/lib/cliCommand";
 import { encoderBusy } from "../../src/lib/encoderRun";
@@ -38,6 +39,7 @@ const core = vi.hoisted(() => ({
   load: null as FakeCoreControl["load"],
   writeFile: null as FakeCoreControl["writeFile"],
   deleteFile: null as FakeCoreControl["deleteFile"],
+  leaky: false,
 }));
 
 /** The stubbed decoder's answer for an encode's length. */
@@ -155,10 +157,11 @@ const { renderEncodeTab } = await import("../../src/ui/encodeTab");
 const { initFileLoadingUi } = await import("../../src/ui/fileLoading");
 const { getElements } = await import("../../src/ui/elements");
 
-/** The tab, rendered over one loaded 20-second file. The panel goes into the document because the
- * tab reaches for its fields by class, the way the app's own panels are already in the page. */
-function renderTab(): HTMLElement {
-  state.tracks = [VIDEO_TRACK];
+/** The tab, rendered over one loaded 20-second file, H.264 unless a test asks for another track. The
+ * panel goes into the document because the tab reaches for its fields by class, the way the app's
+ * own panels are already in the page. */
+function renderTab(track = VIDEO_TRACK): HTMLElement {
+  state.tracks = [track];
   state.duration = 20;
   const panel = document.createElement("div");
   document.body.append(panel);
@@ -388,6 +391,7 @@ beforeEach(async () => {
   core.load = null;
   core.writeFile = null;
   core.deleteFile = null;
+  core.leaky = false;
   core.sizeOf = (args) => SEGMENT_BYTES[args[args.indexOf("-preset") + 1]] ?? 3;
   slow.measure = null;
   slow.parse = null;
@@ -2313,6 +2317,69 @@ describe("an encode ffmpeg exits non-zero from", () => {
     expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
   });
 
+  // What the core said is the only clue to a sweep where nothing encoded, so when every square failed
+  // the same way the note says what that was, rather than advising faster presets.
+  it("names what every square failed with when they all failed alike", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.exec = (args, { log }) => {
+      if (!args.includes("-crf")) return Promise.resolve(0);
+      for (const line of AV1_ENCODE_LOG) log(line);
+      return Promise.resolve(1);
+    };
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    const error = `ffmpeg exited with code 1: ${AV1_EXIT_REASON}`;
+    expect(sampledEncode.matrix.cells.map((c) => [c.status, c.error])).toEqual([
+      ["failed", error],
+      ["failed", error],
+    ]);
+    expect(runNote(panel).textContent).toBe(`No combination produced an encode: ${error}`);
+    expect(progressBar(panel).style.display).toBe("none");
+  });
+
+  it("keeps the general advice when the squares failed in different ways", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.exec = (args, { log }) => {
+      if (!args.includes("-crf")) return Promise.resolve(0);
+      log(args.includes("ultrafast") ? "Error while opening encoder" : "Invalid argument");
+      return Promise.resolve(1);
+    };
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.error)).toEqual([
+      "ffmpeg exited with code 1: Error while opening encoder",
+      "ffmpeg exited with code 1: Invalid argument",
+    ]);
+    expect(runNote(panel).textContent).toBe(
+      "No combination produced an encode. Try faster presets or a shorter segment.",
+    );
+  });
+
+  // The real core exited 69 from every run after one that failed. One core encodes the whole grid
+  // here, so a failed square left every square after it failing too.
+  it("measures the squares after a failed one on the same core", async () => {
+    core.leaky = true;
+    loadClip();
+    sweepOf(["ultrafast", "superfast", "veryfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    exitOne((args) => args.includes("ultrafast"));
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["failed", "done", "done"]);
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
+  });
+
   it("says so when a released square is encoded again, and leaves the window as it was", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     loadClip();
@@ -2468,6 +2535,109 @@ describe("an encode ffmpeg exits non-zero from", () => {
 
 // Stop closes a core still loading as it closes one encoding, so a run stopped before its core is
 // up ends there and then, on either tab, rather than once a load that would be thrown away is done.
+// The in-browser core cannot decode AV1, so every encode of it fails. Each way into one says so before
+// anything is loaded, read or encoded.
+describe("an AV1 file", () => {
+  const REFUSAL =
+    "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be encoded " +
+    "here. The command runs as it is with ffmpeg installed on your own machine.";
+
+  /** The grid of `sweepOf(["ultrafast", "superfast"])` already measured, with nothing held. */
+  function measuredGrid(): MatrixCell[] {
+    const cells = makeMatrixCells(buildMatrixCombos(["high"], ["ultrafast", "superfast"], [1], ["lanczos"]));
+    for (const cell of cells) Object.assign(cell, { status: "done", bytes: 1024, blobs: null });
+    sampledEncode.matrix.cells = cells;
+    return cells;
+  }
+
+  /** That nothing was started: no core asked for anything, the file not read, the encoder free. */
+  function expectNothingStarted(): void {
+    expect(core.execs).toEqual([]);
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+  }
+
+  it("says so under the run button as soon as the tab is drawn", () => {
+    expect(runNote(renderTab(AV1_TRACK)).textContent).toBe(REFUSAL);
+    document.body.innerHTML = "";
+    expect(runNote(renderTab()).textContent).toBe("");
+  });
+
+  it("refuses a sweep", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    await pressRun(panel);
+
+    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(sampledEncode.matrix.cells).toEqual([]);
+    expect(runButton(panel).textContent).toBe("Run Matrix");
+    expectNothingStarted();
+  });
+
+  it("refuses a retry of the squares that failed", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = measuredGrid();
+    Object.assign(cells[0], { status: "failed", bytes: null, error: "ffmpeg exited with code 1" });
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    await pressRun(panel);
+    square(panel, cells[0]).click();
+    await flush();
+
+    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(cells[0].status).toBe("failed");
+    expect(runButton(panel).textContent).toBe("Retry 1 failed");
+    expectNothingStarted();
+  });
+
+  it("refuses to encode a square again, and still shows one holding its outputs", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = measuredGrid();
+    cells[1].blobs = [new Blob(["x"])];
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    square(panel, cells[0]).click();
+    await flush();
+    expect(runNote(panel).textContent).toBe(REFUSAL);
+    expect(abLoads).toHaveLength(0);
+    expect(sampledEncode.matrix.selectedKey).toBeNull();
+    expectNothingStarted();
+
+    square(panel, cells[1]).click();
+    await settleRun(panel);
+    expect(abLoads).toHaveLength(1);
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
+  });
+
+  it("refuses the Reencode tab's sample run and its whole-file encode", async () => {
+    loadClip();
+    renderTab(AV1_TRACK);
+    const reencode = renderReencodeTab();
+    expect(reencode.note.textContent).toBe(REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(REFUSAL);
+    reencode.note.textContent = "";
+    reencode.wholeFileNote.textContent = "";
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+    reencode.wholeFileButton.click();
+    await flush();
+
+    expect(reencode.note.textContent).toBe(REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(REFUSAL);
+    expect(reencode.wholeFileButton.disabled).toBe(false);
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expectNothingStarted();
+  });
+});
+
 describe("a Stop while the core is still loading", () => {
   /** Holds every core's load for good, and hands back how many have started. */
   function holdLoads(): () => number {

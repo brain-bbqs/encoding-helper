@@ -21,6 +21,7 @@ import {
 } from "../lib/mp4boxParser";
 import { isPickerDismissed } from "../lib/save";
 import { resetState, state, stateGeneration } from "../lib/state";
+import type { MediabunnyMetadata } from "../lib/types";
 import type { Input } from "mediabunny";
 import type { AppElements } from "./elements";
 
@@ -58,6 +59,28 @@ function showMiniLoaded(els: AppElements, name: string, size: number): void {
 function estimateFpsFromSamples(): number | null {
   if (!state.samples.length || state.duration == null || state.duration <= 0) return null;
   return state.samples.length / state.duration;
+}
+
+/**
+ * Why this browser cannot decode the file's video (see AppState.originalUndecodable), or null.
+ *
+ * The video track says whether the browser has a decoder for it: a Chromium without HEVC, for one,
+ * says no to an iPhone's video, which ffmpeg.wasm still encodes from. A check that cannot answer, by
+ * throwing or having no such method, counts as a yes: the panes then try and fail as they would with
+ * no check at all, rather than hiding an original that may well decode.
+ */
+async function undecodableReason(meta: MediabunnyMetadata): Promise<string | null> {
+  if (!meta.videoTrack) return null;
+  let decodable: boolean;
+  try {
+    decodable = await meta.videoTrack.canDecode();
+  } catch {
+    decodable = true;
+  }
+  if (decodable) return null;
+  const vt = meta.tracks.find((t) => t.kind === "video");
+  const name = vt?.codecInfo?.family ?? (vt && vt.codec !== "unknown" ? vt.codec : null);
+  return `this browser cannot decode ${name ?? "this video's codec"}`;
 }
 
 /** What a load was asked to open: a File the reader picked or dropped, or a URL to fetch. */
@@ -116,6 +139,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     const mbSource = "file" in media ? new mb.BlobSource(media.file) : new mb.UrlSource(media.url);
     unclaimed = new mb.Input({ source: mbSource, formats: mb.ALL_FORMATS });
     const meta = await loadMediabunnyMetadata(unclaimed);
+    const undecodable = await undecodableReason(meta);
     stillWanted();
 
     // All in one go, after the last await: the state names a file only once that file has loaded,
@@ -133,6 +157,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
+    state.originalUndecodable = undecodable;
     state.format = meta.format;
     state.mimeType = meta.mimeType;
     state.duration = meta.duration;

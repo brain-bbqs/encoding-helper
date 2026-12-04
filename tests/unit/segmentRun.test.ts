@@ -41,6 +41,7 @@ const core = vi.hoisted(() => ({
   terminated: 0,
   sizeOf: ((): number => 3) as FakeCoreControl["sizeOf"],
   exec: null as FakeCoreControl["exec"],
+  leaky: false,
 }));
 
 /** The stubbed decoder's answer for an encode's length, and how many Inputs were let go of. */
@@ -119,6 +120,7 @@ beforeEach(() => {
   core.terminated = 0;
   core.sizeOf = () => 3;
   core.exec = null;
+  core.leaky = false;
   mb.duration = 1.9;
   mb.disposed = 0;
   fetchFile.mockResolvedValue(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
@@ -681,8 +683,9 @@ describe("encodeWindows", () => {
   });
 
   // ffmpeg reports an encode it gave up on by its exit code, not by rejecting; counted as a success,
-  // what it left behind was measured and shown as the encode.
-  it("fails a stretch's encode ffmpeg exits non-zero from", async () => {
+  // what it left behind was measured and shown as the encode. The core it ran on is replaced (see
+  // ffmpegEngine's "a core that has failed a run").
+  it("fails a stretch's encode ffmpeg exits non-zero from, replacing the core it ran on", async () => {
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     core.exec = (args) => Promise.resolve(args.includes("snip1.mp4") ? 1 : 0);
@@ -690,7 +693,41 @@ describe("encodeWindows", () => {
       /^ffmpeg exited with code 1$/,
     );
     expect(core.execs).toHaveLength(2);
-    expect(core.terminated).toBe(0);
+    expect(core.terminated).toBe(1);
+    expect(workers[0].has("snip0.mp4")).toBe(false);
+  });
+
+  // The real core exited 69 from every run after a failed one until the page was reloaded. The
+  // replacement core is handed the stretches again, from the bytes the run holds, and encodes them.
+  it("encodes the next run on a core one of its stretches failed on", async () => {
+    core.leaky = true;
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    const inputs = cutInputs(WINDOWS);
+    core.exec = (args) => Promise.resolve(args.includes("snip1.mp4") ? 1 : 0);
+    await expect(encodeWindows(run, cli, inputs, workers, ui, () => {})).rejects.toThrow("ffmpeg exited with code 1");
+
+    core.exec = null;
+    const { blobs } = await encodeWindows(run, cli, inputs, workers, ui, () => {});
+
+    expect(blobs).toHaveLength(2);
+    expect(core.writes).toEqual(["snip0.mp4", "snip1.mp4", "snip0.mp4", "snip1.mp4"]);
+  });
+
+  // A refused cut replaces the cutter as well, so the next run's cuts are not failed by it.
+  it("cuts the next run on a core a cut failed on", async () => {
+    core.leaky = true;
+    const ui = controls();
+    const workers = acquireWorkers(run, 1, ui);
+    core.exec = (args) => Promise.resolve(args.includes("copy") ? 1 : 0);
+    await expect(prepareRun(run, WINDOWS, workers, ui)).rejects.toThrow("ffmpeg exited with code 1");
+
+    core.exec = null;
+    const inputs = await prepareRun(run, WINDOWS, workers, ui);
+    const { blobs } = await encodeWindows(run, cli, inputs, workers, ui, () => {});
+
+    expect(blobs).toHaveLength(2);
+    expect(core.terminated).toBe(1);
   });
 
   it("encodes the cut stretches straight from the core that cut them, writing nothing again", async () => {

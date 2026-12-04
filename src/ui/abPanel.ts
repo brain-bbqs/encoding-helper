@@ -422,6 +422,11 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     return { pane, canvas, grid };
   };
   const { pane: origPane, canvas: origCanvas, grid: origGrid } = comparePane(h("span", "pane-label", "Original"));
+  // Read once, with the window: a file loaded later replaces the window as well. An original this
+  // browser cannot decode is never asked for a frame, since every request would fail, and failing,
+  // would keep the encoded side from drawing too (see drawAt). The pane says why it stays empty.
+  const undecodable = state.originalUndecodable;
+  if (undecodable) origPane.append(h("div", "pane-undecodable", `No original to show: ${undecodable}.`));
   const encLabel = h(
     "span",
     "pane-label",
@@ -545,7 +550,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     const { index, start } = frameInReel(relT);
     const segment = segments[index];
     const [originalFrame, encodedFrame] = await Promise.all([
-      sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start + lead),
+      undecodable ? null : sampledEncode.originalSink.getCanvas(segment.window.startSeconds + start + lead),
       segment.sink.getCanvas(start),
     ]);
     drawFrame(origCanvas, originalFrame);
