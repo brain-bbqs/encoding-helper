@@ -210,22 +210,31 @@ export function buildFfmpegArgs(
  * The stream copy that cuts `window` out of the source, `inName`, into `outName` ahead of its
  * encodes (see segmentRun's cutSnippets). The stretch starts on one of `keyframeTimestampsSec` (see
  * snapToKeyframe), and both are on the clock the file is played by: mediabunny's, and ffmpeg's once
- * it is told to seek by the file's own timestamps.
+ * it is told to seek by the file's own timestamps. `keyframeSeekTimesSec` are the times ffmpeg's
+ * seek finds the same keyframes by (see SampleAnalysis); where it has none, the keyframes' own.
  */
 export function buildCutArgs(
   window: SampleWindow,
   keyframeTimestampsSec: number[],
+  keyframeSeekTimesSec: number[],
   inName: string,
   outName: string,
 ): string[] {
-  // How far past the keyframe the seek lands: half way to the next one, or half the stretch where
-  // that comes first. ffmpeg goes back to the keyframe from a seek anywhere in its GOP, and the copy
-  // keeps every packet from there on, so this cuts the same packets a seek on the keyframe would.
-  // That seek was taken a whole GOP back wherever ffmpeg seeks by a time a little later than the one
-  // mediabunny shows the keyframe at: a file whose edit list starts part-way into a GOP, which is how
-  // `ffmpeg -ss … -c copy` trims one, and a fragmented file written with negative composition offsets.
-  const next = keyframeTimestampsSec.find((k) => k > window.startSeconds);
-  const into = Math.min(next != null ? next - window.startSeconds : Infinity, window.seconds) / 2;
+  // Where the seek lands: half way from the time ffmpeg's seek finds the stretch's keyframe by to the
+  // time it finds the next one by, or to the stretch's end where that comes first. ffmpeg goes back
+  // to the keyframe from a seek anywhere in its GOP, and the copy keeps every packet from there on,
+  // so this cuts the same packets a seek on the keyframe would. That seek was taken a whole GOP back
+  // wherever ffmpeg seeks by a time a little later than the one mediabunny shows the keyframe at: a
+  // file whose edit list starts part-way into a GOP, which is how `ffmpeg -ss … -c copy` trims one,
+  // and a fragmented file written with negative composition offsets. The seek times rather than the
+  // keyframes' own because on a B-frame file without an edit list ffmpeg finds each keyframe two
+  // frames before it is shown: half way to the next one by when they are shown found the next one
+  // wherever the two were four frames apart or fewer.
+  const i = keyframeTimestampsSec.indexOf(window.startSeconds);
+  const seekTime = (k: number): number => keyframeSeekTimesSec.at(k) ?? keyframeTimestampsSec.at(k) ?? Infinity;
+  const end = window.startSeconds + window.seconds;
+  // A stretch not starting on a keyframe is seeked to as it is, which keeps its start in the cut.
+  const seek = i < 0 ? window.startSeconds : (seekTime(i) + Math.min(seekTime(i + 1), end)) / 2;
   return [
     "-y",
     // The seek is to a time on the file's own clock, as the stretch's start is, rather than one
@@ -236,12 +245,12 @@ export function buildCutArgs(
     // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
     // file and throw away everything before the stretch asked for.
     "-ss",
-    String(window.startSeconds + into),
+    String(seek),
     "-i",
     inName,
-    // Short by as much as the seek was moved on, so the cut still ends where the stretch does.
+    // Counted from the seek, so the cut still ends where the stretch does.
     "-t",
-    String(window.seconds - into),
+    String(end - seek),
     "-c",
     "copy",
     // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into

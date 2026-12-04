@@ -285,7 +285,7 @@ async function cutSnippets(
       if (cutter.has(name)) continue;
       ui.note.textContent = "Cutting the sampled video out of the source…";
       await cutter.ensureInput(inputName, source.data);
-      const args = buildCutArgs(window, state.keyframeTimestampsSec, inputName, name);
+      const args = buildCutArgs(window, state.keyframeTimestampsSec, state.keyframeSeekTimesSec, inputName, name);
       cutter.setHandlers((msg) => logLine(ui.log, msg, "info"), null);
       logLine(ui.log, "$ ffmpeg " + args.join(" "), "success");
       await cutter.runToFile(args, name);

@@ -334,6 +334,16 @@ describe("extractSampleAnalysis", () => {
     expect(() => extractSampleAnalysis(fileOfSamples([]), 1, 600)).toThrow("No samples found");
   });
 
+  // ffmpeg's seek goes by decode times, and a file without an edit list keeps its own: a fragmented
+  // one's first fragment can be anywhere, here 100 s in, with each frame shown a frame after it is
+  // decoded.
+  it("gives the times ffmpeg's seek finds the keyframes by as their decode times, with no edit list", () => {
+    const late = frames(8, 4).map((s) => ({ ...s, cts: s.cts + 60020, dts: s.dts + 60000 }));
+    const analysis = extractSampleAnalysis(fileOfSamples(late), 1, 600);
+    expect(analysis.keyframeTimestampsSec).toEqual([60020 / 600, 60100 / 600]);
+    expect(analysis.keyframeSeekTimesSec).toEqual([100, 60080 / 600]);
+  });
+
   describe("under an edit list", () => {
     /** One edit: `segment_duration` in the movie's ticks, `media_time` in the track's, rate 1. */
     function edit(segmentDuration: number, mediaTime: number, rate = [1, 0]): MP4BoxEditListEntry {
@@ -437,6 +447,31 @@ describe("extractSampleAnalysis", () => {
       const file = editedFile([edit(100, -1), edit(9000, 1024)]);
       delete file.moov!.mvhd;
       expect(keyframes(file)).toEqual(RAW);
+    });
+
+    describe("the times ffmpeg's seek finds the keyframes by", () => {
+      const seekTimes = (file: ISOFile): number[] => extractSampleAnalysis(file, 1, 15360).keyframeSeekTimesSec;
+
+      // Their decode times, two frames ahead of when they are shown, and what a seek has to be past.
+      it("are the decode times with no edit list", () => {
+        expect(seekTimes(editedFile(null))).toEqual([0, 3, 6]);
+      });
+
+      // ffmpeg times the first frame the list shows at the list's start, and counts every decode time
+      // on from there. Under x264's edit list, starting at the first frame, that is when each is shown.
+      it("are the keyframes' own times under an edit list starting at the first frame", () => {
+        expect(seekTimes(editedFile([edit(9000, 1024)]))).toEqual([0, 3, 6]);
+      });
+
+      it("are counted from the first frame shown under an edit starting part-way into a GOP", () => {
+        expect(seekTimes(editedFile([edit(7700, 20992)]))).toEqual([-1.3, 1.7, 4.7]);
+        // Part-way into a frame as well: the first one shown is the next, decoded at 20480.
+        expect(seekTimes(editedFile([edit(7700, 21000)]))).toEqual([-20480 / 15360, 25600 / 15360, 71680 / 15360]);
+      });
+
+      it("are held back by the length of an empty edit ahead of the list's first frame", () => {
+        expect(seekTimes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      });
     });
   });
 });

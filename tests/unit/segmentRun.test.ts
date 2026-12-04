@@ -554,6 +554,18 @@ describe("prepareRun", () => {
     expect(ui.note.textContent).toBe("");
   });
 
+  // ffmpeg's seek finds a keyframe by its decode time, here a quarter second before it is shown, and
+  // the cut seeks half way from there to the next keyframe's.
+  it("cuts by the times ffmpeg's seek finds the file's keyframes by", async () => {
+    state.keyframeSeekTimesSec = state.keyframeTimestampsSec.map((k) => k - 0.25);
+    const ui = controls();
+    await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(core.execs.map((args) => args.slice(3, 9))).toEqual([
+      ["-ss", "0.75", "-i", "et_in.mp4", "-t", "1.25"],
+      ["-ss", "6.75", "-i", "et_in.mp4", "-t", "1.25"],
+    ]);
+  });
+
   // A short file trimmed part-way into its only GOP: every keyframe comes before zero, and a copy
   // seeking anywhere in it takes the whole GOP from that keyframe, frames the file never shows
   // included, where a trim after -i starts on the very frame asked for.

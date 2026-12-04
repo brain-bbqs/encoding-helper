@@ -31,6 +31,7 @@ function initialAppState(): AppState {
     gopLengths: [],
     hasBFrames: false,
     keyframeTimestampsSec: [],
+    keyframeSeekTimesSec: [],
     seekResults: null,
     reencodeResult: null,
   };

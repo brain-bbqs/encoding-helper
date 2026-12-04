@@ -101,10 +101,11 @@ export function declaresConstantBitrate(declared: DeclaredBitrate | null): boole
 }
 
 /**
- * How far into its media a track's edit list starts it, in the track's ticks: what every composition
- * time is moved back by to become the time the frame is shown at. x264's B-frames are the usual
- * reason a file has one: its first frame sits two frames into the media, and the edit list starts
- * the video there, so the frame mp4box times at two frames is shown at zero.
+ * Where a track's edit list starts it, in the track's ticks, or null when it has none that applies.
+ * `offset` is what every composition time is moved back by to become the time the frame is shown
+ * at; `delay` is how late the list shows its first frame, the empty edits ahead of it. x264's
+ * B-frames are the usual reason a file has one: its first frame sits two frames into the media, and
+ * the edit list starts the video there, so the frame mp4box times at two frames is shown at zero.
  *
  * mediabunny's reading of the list, rule for rule, because it is what the A/B window decodes the
  * source with, and what the file's duration and every frame drawn are timed by. ffmpeg, which cuts
@@ -113,12 +114,16 @@ export function declaresConstantBitrate(declared: DeclaredBitrate | null): boole
  * movie's ticks and is moved into the track's before it is taken off; only the first real edit
  * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all.
  */
-function editListOffsetTicks(mp4boxFile: ISOFile, trackId: number, timescale: number): number {
+function editListTicks(
+  mp4boxFile: ISOFile,
+  trackId: number,
+  timescale: number,
+): { offset: number; delay: number } | null {
   const moov = mp4boxFile.moov;
   const entries = moov?.traks?.find((t) => t.tkhd?.track_id === trackId)?.edts?.elst?.entries ?? [];
   // Without the movie's ticks the list's lengths cannot be read, so it is read as no list at all.
   const movieTimescale = moov?.mvhd?.timescale;
-  if (!movieTimescale) return 0;
+  if (!movieTimescale) return null;
   let emptyTicks = 0;
   for (const entry of entries) {
     if (entry.segment_duration === 0) continue;
@@ -126,10 +131,11 @@ function editListOffsetTicks(mp4boxFile: ISOFile, trackId: number, timescale: nu
       emptyTicks += entry.segment_duration;
       continue;
     }
-    if (entry.media_rate_integer !== 1 || entry.media_rate_fraction !== 0) return 0;
-    return entry.media_time - Math.round((emptyTicks / movieTimescale) * timescale);
+    if (entry.media_rate_integer !== 1 || entry.media_rate_fraction !== 0) return null;
+    const delay = Math.round((emptyTicks / movieTimescale) * timescale);
+    return { offset: entry.media_time - delay, delay };
   }
-  return 0;
+  return null;
 }
 
 // Sample table (decode order) + GOP / keyframe / B-frame analysis.
@@ -137,7 +143,8 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const info = mp4boxFile.getTrackSamplesInfo(videoTrackId);
   if (info.length === 0) throw new Error("No samples found in video track");
   const ts = timescale || 1;
-  const offset = editListOffsetTicks(mp4boxFile, videoTrackId, ts);
+  const edit = editListTicks(mp4boxFile, videoTrackId, ts);
+  const offset = edit?.offset ?? 0;
   const samples: SampleInfo[] = info.map((s) => ({
     size: s.size,
     // Moved in ticks and only then turned into seconds, which is how mediabunny works it out, so a
@@ -159,10 +166,19 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
 
   // Keyframe times in presentation order, for nearest-keyframe lookups. One an edit list puts before
   // zero is kept: nothing is shown there, but a seek to the frames after it still decodes from it.
-  const presentationOrder = samples.slice().sort((a, b) => a.ctsSec - b.ctsSec);
-  const keyframeTimestampsSec = presentationOrder.filter((s) => s.is_sync).map((s) => s.ctsSec);
+  const keyframes = keyframeDecodeIndices.slice().sort((a, b) => samples[a].ctsSec - samples[b].ctsSec);
+  const keyframeTimestampsSec = keyframes.map((i) => samples[i].ctsSec);
 
-  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec };
+  // ffmpeg's seek finds a keyframe by its decode time rather than by when it is shown, which on a
+  // B-frame file without an edit list is a couple of frames sooner. Under an edit list it counts
+  // decode times on from the first frame decoded among those the list shows, which it times at the
+  // list's start; without one, they are the file's own, which a fragmented file can start anywhere.
+  const delay = edit?.delay ?? 0;
+  const firstShown = samples.findIndex((s) => s.ctsSec >= delay / ts);
+  const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
+  const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
+
+  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec };
 }
 
 // Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).

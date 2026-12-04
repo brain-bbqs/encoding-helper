@@ -82,6 +82,12 @@ export interface SampleAnalysis {
   hasBFrames: boolean;
   /** The keyframes' times (see SampleInfo.ctsSec) in presentation order, any before zero included. */
   keyframeTimestampsSec: number[];
+  /**
+   * The times ffmpeg's seek finds those same keyframes by, in the same order: their decode times,
+   * which on B-frame files without an edit list come a couple of frames before they are shown, and
+   * which a seek has to be past to start on the keyframe (see buildCutArgs).
+   */
+  keyframeSeekTimesSec: number[];
 }
 
 /** A flattened, serializable node in the MP4 box/atom tree. */
@@ -316,6 +322,7 @@ export interface AppState {
   gopLengths: number[];
   hasBFrames: boolean;
   keyframeTimestampsSec: number[];
+  keyframeSeekTimesSec: number[];
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }
