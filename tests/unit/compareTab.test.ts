@@ -1305,6 +1305,27 @@ describe("running the sweep", () => {
     expect(cuts()[0].slice(0, 5)).toEqual(["-y", "-seek_timestamp", "1", "-ss", "3"]);
   });
 
+  // mediabunny before 1.66 read an MP4 that keeps its first fragment in the moov as that fragment
+  // alone, a few seconds where three two-second stretches did not fit and one was drawn. Read in
+  // full, the file has room for all three, so they are drawn afresh rather than that one taken up.
+  it("draws the stretches afresh where an earlier build remembered fewer than the file has room for", async () => {
+    loadClip();
+    sweepOf(["ultrafast"], 3);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 3, [{ startSeconds: 0, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([
+      { startSeconds: 0, seconds: 2 },
+      { startSeconds: 6, seconds: 2 },
+      { startSeconds: 12, seconds: 2 },
+    ]);
+  });
+
   // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
   // refused, often nothing, and remembered it. A square remembered at 0 B was never encoded, so it
   // is encoded now, not read back.

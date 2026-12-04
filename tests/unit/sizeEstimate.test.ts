@@ -10,6 +10,7 @@ import {
   fmtPct,
   fmtSignedChange,
   pickSampleWindows,
+  windowsFitFile,
   windowsForRun,
   type SizeEstimate,
   type SizeEstimateInput,
@@ -345,6 +346,44 @@ describe("pickSampleWindows", () => {
 
   it("has nothing to sample from a file with no duration", () => {
     expect(pickSampleWindows(0, 3, 2)).toEqual([]);
+  });
+});
+
+describe("windowsFitFile", () => {
+  const two = [
+    { startSeconds: 0, seconds: 5 },
+    { startSeconds: 12.5, seconds: 5 },
+  ];
+
+  it("takes stretches the file still has room for, as many and as long as asked", () => {
+    expect(windowsFitFile(two, 25, 5, 2)).toBe(true);
+    // Ending on the file's last second is inside it.
+    expect(windowsFitFile(two, 17.5, 5, 2)).toBe(true);
+  });
+
+  // pickSampleWindows fits fewer, shorter stretches into a file too short for what was asked, so
+  // those are what fit it.
+  it("takes the fewer or shorter stretches a short file has room for", () => {
+    expect(windowsFitFile([{ startSeconds: 0.5, seconds: 2 }], 3, 2, 3)).toBe(true);
+    expect(windowsFitFile([{ startSeconds: 0, seconds: 1.5 }], 1.5, 2, 1)).toBe(true);
+  });
+
+  it("refuses fewer stretches than the file has room for", () => {
+    expect(windowsFitFile([{ startSeconds: 0.5, seconds: 2 }], 30, 2, 3)).toBe(false);
+  });
+
+  it("refuses stretches shorter or longer than the file now has room for", () => {
+    expect(windowsFitFile([{ startSeconds: 0, seconds: 1.5 }], 30, 2, 1)).toBe(false);
+    expect(windowsFitFile([{ startSeconds: 0, seconds: 2 }], 1.5, 2, 1)).toBe(false);
+  });
+
+  it("refuses a stretch that starts before the file or runs past its end", () => {
+    expect(windowsFitFile(two, 17.4, 5, 2)).toBe(false);
+    expect(windowsFitFile([{ startSeconds: -1, seconds: 5 }, two[1]], 25, 5, 2)).toBe(false);
+  });
+
+  it("has nothing that fits a file with no duration", () => {
+    expect(windowsFitFile(two, 0, 5, 2)).toBe(false);
   });
 });
 
