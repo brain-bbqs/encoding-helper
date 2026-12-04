@@ -408,6 +408,13 @@ describe("extractSampleAnalysis", () => {
       ]);
     });
 
+    // A frame's length in the movie's milliseconds is rarely a whole number of the track's ticks, and
+    // mediabunny and ffmpeg both take the nearest: 33 ms is 506.88 ticks and 42 ms 645.12.
+    it("rounds an empty edit's length to the nearest of the track's ticks, as mediabunny does", () => {
+      expect(keyframes(editedFile([edit(33, -1), edit(9000, 1024)]))[0]).toBe(507 / 15360);
+      expect(keyframes(editedFile([edit(42, -1), edit(9000, 1024)]))[0]).toBe(645 / 15360);
+    });
+
     // The way `ffmpeg -ss 1.3 -i in.mp4 -c copy` trims a file: the edit starts 1.3 s into a GOP, so
     // the keyframe that GOP is decoded from comes before zero, which a seek still has to start at.
     it("keeps the keyframes an edit starting part-way into a GOP puts before zero", () => {
