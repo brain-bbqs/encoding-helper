@@ -326,6 +326,35 @@ describe("extractSampleAnalysis", () => {
     expect(analysis.keyframeTimestampsSec).toEqual([0, 40 / 600]);
   });
 
+  // ffmpeg's -t on a stream copy ends at a decode time, so a cut has to run on by however much later
+  // than it is shown any frame is decoded: nothing where every frame is decoded no later than it is
+  // shown, as offsets that are never negative have it, B-frames or not.
+  it("finds no decode lag where no frame is decoded after it is shown", () => {
+    // x264's B-frames without negative offsets: every frame shown a frame or more after it decodes.
+    const reordered = frames(4, 4).map((s, i) => ({ ...s, cts: [20, 80, 40, 60][i] }));
+    expect(extractSampleAnalysis(fileOfSamples(frames(4, 4)), 1, 600).decodeLagSec).toBe(0);
+    expect(extractSampleAnalysis(fileOfSamples(reordered), 1, 600).decodeLagSec).toBe(0);
+  });
+
+  // A fragmented file written with negative composition offsets: the B-frames are shown up to two
+  // frames before they are decoded.
+  it("gives the largest negative composition offset as the decode lag", () => {
+    const negative = frames(6, 6).map((s, i) => ({ ...s, cts: s.dts - [0, -20, 40, 20, 0, 0][i] }));
+    expect(extractSampleAnalysis(fileOfSamples(negative), 1, 600).decodeLagSec).toBe(40 / 600);
+  });
+
+  // A day of 30 fps video is 2.6 million samples, which spread into one call's arguments run out of
+  // stack.
+  it("reads the decode lag off a sample table too long to spread into one call", () => {
+    const long = Array.from({ length: 500_000 }, (_, i) => ({
+      size: 1,
+      cts: i === 499_999 ? i * 20 - 40 : i * 20,
+      dts: i * 20,
+      is_sync: i % 30 === 0,
+    }));
+    expect(extractSampleAnalysis(fileOfSamples(long), 1, 600).decodeLagSec).toBe(40 / 600);
+  });
+
   it("reads a missing timescale as ticks, rather than dividing by zero", () => {
     expect(extractSampleAnalysis(fileOfSamples(frames(2, 1)), 1, 0).samples[1].ctsSec).toBe(20);
   });
@@ -384,6 +413,14 @@ describe("extractSampleAnalysis", () => {
 
     /** The keyframes' times with no edit list applied: mp4box's own, two frames late. */
     const RAW = [1024 / 15360, 47104 / 15360, 93184 / 15360];
+
+    // The list moves a frame's decode time as it moves its composition time, so how much later than
+    // it is shown a frame is decoded is the same with or without one: here an edit two frames in, as
+    // x264 writes it, and one 41 frames in, as a copy trimmed part-way into a GOP has.
+    it("reads the decode lag off the table as it is, whatever the edit list moves", () => {
+      expect(extractSampleAnalysis(editedFile([edit(9000, 1024)]), 1, 15360).decodeLagSec).toBe(0);
+      expect(extractSampleAnalysis(editedFile([edit(7700, 20992)]), 1, 15360).decodeLagSec).toBe(0);
+    });
 
     // x264's B-frames put the first frame two frames into the media, and the edit list starts the
     // video there, so that frame is presented at zero, as mediabunny and ffmpeg both present it.

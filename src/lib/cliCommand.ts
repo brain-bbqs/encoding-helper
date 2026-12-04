@@ -2,7 +2,7 @@
 // ffmpeg.wasm.
 
 import { FALLBACK_FPS } from "./format";
-import type { CliState, MatrixQuality, SampleWindow, Scaler, VideoInfo } from "./types";
+import type { AppState, CliState, MatrixQuality, SampleWindow, Scaler, VideoInfo } from "./types";
 
 export const CRF_MAP: Record<MatrixQuality, number> = {
   lossless: 0,
@@ -152,13 +152,24 @@ export interface FfmpegArgsOptions {
    * counted from zero rather than from the first frame. `-STARTPTS` in a setpts ahead of the rate and
    * the scale moves the video back to start at zero, where the stretch is said to start. The
    * audio keeps its timestamps, so it starts that much before the video: the A/B window draws video
-   * alone, and the size is taken over the encode's whole length.
+   * alone, and the size is taken over the stretch's own seconds (see segmentRun's encodeWindows).
    *
    * Only for the sampled encodes of cut stretches. The command shown and the whole-file encode run on
    * the source itself, whose timestamps are its own, and a stretch trimmed out of the whole video has
    * the trim rebase it.
    */
   startVideoAtZero?: boolean;
+  /**
+   * How long the stretch is, for a stretch copy-cut out of the source: the encode stops there, the
+   * video exactly and the copied audio within a packet. The cut holds frames shown past the stretch's
+   * end (see buildCutArgs), and an encode at a constant rate filled the ones missing among them with
+   * repeats into a tail of its own, which the A/B window then played past the stretch and the size
+   * counted.
+   *
+   * Not for a stretch trimmed out of the whole video, which carries its own -t, nor for the command
+   * shown and the whole-file encode, which run to the end of the source.
+   */
+  stretchSeconds?: number;
 }
 
 export function buildFfmpegArgs(
@@ -199,6 +210,7 @@ export function buildFfmpegArgs(
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");
   if (filters.length) args.push("-vf", filters.join(","));
+  if (options.stretchSeconds != null) args.push("-t", String(options.stretchSeconds));
   if (cliState.faststart) args.push("-movflags", "+faststart");
   if (cliState.audioMode === "copy") args.push("-c:a", "copy");
   else args.push("-an");
@@ -206,20 +218,19 @@ export function buildFfmpegArgs(
   return args;
 }
 
+/** What a cut reads of the loaded file's timeline (see SampleAnalysis); callers pass the state. */
+export type CutTimeline = Pick<AppState, "keyframeTimestampsSec" | "keyframeSeekTimesSec" | "decodeLagSec">;
+
 /**
  * The stream copy that cuts `window` out of the source, `inName`, into `outName` ahead of its
- * encodes (see segmentRun's cutSnippets). The stretch starts on one of `keyframeTimestampsSec` (see
- * snapToKeyframe), and both are on the clock the file is played by: mediabunny's, and ffmpeg's once
- * it is told to seek by the file's own timestamps. `keyframeSeekTimesSec` are the times ffmpeg's
- * seek finds the same keyframes by (see SampleAnalysis); where it has none, the keyframes' own.
+ * encodes (see segmentRun's cutSnippets). The stretch starts on one of the timeline's
+ * `keyframeTimestampsSec` (see snapToKeyframe), and both are on the clock the file is played by:
+ * mediabunny's, and ffmpeg's once it is told to seek by the file's own timestamps.
+ * `keyframeSeekTimesSec` are the times ffmpeg's seek finds the same keyframes by; where it has none,
+ * the keyframes' own. `decodeLagSec` is how much later than it is shown a frame can be decoded.
  */
-export function buildCutArgs(
-  window: SampleWindow,
-  keyframeTimestampsSec: number[],
-  keyframeSeekTimesSec: number[],
-  inName: string,
-  outName: string,
-): string[] {
+export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName: string, outName: string): string[] {
+  const { keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec } = timeline;
   // Where the seek lands: half way from the time ffmpeg's seek finds the stretch's keyframe by to the
   // time it finds the next one by, or to the stretch's end where that comes first. ffmpeg goes back
   // to the keyframe from a seek anywhere in its GOP, and the copy keeps every packet from there on,
@@ -248,9 +259,13 @@ export function buildCutArgs(
     String(seek),
     "-i",
     inName,
-    // Counted from the seek, so the cut still ends where the stretch does.
+    // Counted from the seek. A stream copy stops at the first packet decoded at or after the end, and a
+    // file with negative composition offsets decodes some frames after they are shown, so the cut
+    // runs on by the most that can be: ended at the stretch's end, it lost the frame shown last inside
+    // it. It still holds frames shown after the end, decoded ahead of the B-frames before them, which
+    // the encode stops short of (see FfmpegArgsOptions.stretchSeconds).
     "-t",
-    String(end - seek),
+    String(end + decodeLagSec - seek),
     "-c",
     "copy",
     // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into

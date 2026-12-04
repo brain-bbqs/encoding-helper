@@ -131,6 +131,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.hasBFrames = analysis.hasBFrames;
     state.keyframeTimestampsSec = analysis.keyframeTimestampsSec;
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
+    state.decodeLagSec = analysis.decodeLagSec;
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
     state.format = meta.format;
