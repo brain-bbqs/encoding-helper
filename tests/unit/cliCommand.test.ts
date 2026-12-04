@@ -292,7 +292,7 @@ describe("buildCutArgs", () => {
       "2.05",
       "2.0167",
     ]);
-    // Short by as much as the seek is, so the cut still ends where the stretch does: at 4.0667.
+    // Short by as much as the seek is, so the cut still ends where the stretch does: at 2.0667.
     expect(seekAndLength({ startSeconds: 0.0667, seconds: 2 }, [0.0667, 2.0667, 2.1667], [0, 2, 2.1])).toEqual([
       "1",
       "1.0667",
