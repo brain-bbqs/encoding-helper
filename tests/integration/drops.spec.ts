@@ -2,7 +2,7 @@
 // takes, so the browser's default actions run: dropped text landing in a box, which jsdom does not
 // have. The unit tests in tests/unit/fileLoading.test.ts cover which drags the page cancels.
 
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { buildFixtureVideo, buildFragmentedFixtureVideo } from "../fixtures/demoVideo";
 import { gotoDemos, loadDemo, REFERENCE_FILE_NAME } from "./demoArchive";
 
@@ -90,10 +90,10 @@ function overviewDuration(page: Page) {
     .locator(".val");
 }
 
-/** How far the Reencode tab's sample picker can be moved, in seconds, as it states it. */
-async function pickerMax(page: Page): Promise<string | null> {
+/** The Reencode tab's sample picker, once the tab is open. */
+async function samplePicker(page: Page): Promise<Locator> {
   await page.locator('.tab[data-tab="encode"]').click();
-  return page.locator("#panel-encode .sample-band").getAttribute("aria-valuemax");
+  return page.locator("#panel-encode .sample-band");
 }
 
 test.describe("dropping onto the page", () => {
@@ -111,7 +111,7 @@ test.describe("dropping onto the page", () => {
     await dropFile(page, buildFragmentedFixtureVideo());
     await expect(overviewDuration(page)).toHaveText("30.067 s");
     // The picker runs from 0 to where its 3 s window still fits.
-    await expect(pickerMax(page)).resolves.toBe("27.1");
+    await expect(await samplePicker(page)).toHaveAttribute("aria-valuemax", "27.1");
   });
 
   // With global_sidx as well, every fragment after the first points at the wrong bytes. mediabunny
@@ -120,7 +120,7 @@ test.describe("dropping onto the page", () => {
   test("reads a fragmented file whose fragments point at the wrong bytes as the part before them", async ({ page }) => {
     await dropFile(page, buildFragmentedFixtureVideo("frag_keyframe+global_sidx"));
     await expect(overviewDuration(page)).toHaveText("3.067 s readable");
-    await expect(pickerMax(page)).resolves.toBe("0.1");
+    await expect(await samplePicker(page)).toHaveAttribute("aria-valuemax", "0.1");
   });
 
   test("puts a link dropped on the URL box into the box", async ({ page }) => {
