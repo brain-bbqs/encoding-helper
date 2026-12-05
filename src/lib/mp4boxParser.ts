@@ -274,7 +274,7 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   for (const s of info) decodeLagTicks = Math.max(decodeLagTicks, s.dts - s.cts);
   const decodeLagSec = decodeLagTicks / ts;
 
-  // A list ffmpeg reads otherwise is ignored when cutting, which leaves ffmpeg the file's own decode
+  // A list ffmpeg reads otherwise is ignored when cutting, which leaves ffmpeg the file's raw decode
   // times, each held back by the decode lag so none comes after its frame is shown (as ffmpeg holds
   // them back), on a clock running ahead of mediabunny's by the edit mediabunny reads.
   const alike = ffmpegReadsEditListAlike(mp4boxFile, videoTrackId, ts, info);

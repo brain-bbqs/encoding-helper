@@ -914,8 +914,9 @@ describe("extractSampleAnalysis", () => {
 
     // ffmpeg plays the list of a file whose moov holds its frames: empty edits hold the video back,
     // then each edit shows its part of the media, cut to its length, at rate 1. Where that is not what
-    // mediabunny shows, the cuts read the file with the list ignored, every frame at its own time, and
-    // seek on that clock: mediabunny's moved by the edit it reads (see SampleAnalysis.rawShiftSec).
+    // mediabunny shows, the cuts read the file with the list ignored, every frame at its own time on
+    // the file's raw clock, and seek on that clock: mediabunny's moved by the edit it reads (see
+    // SampleAnalysis.rawShiftSec).
     describe("the clock a cut reads the file by", () => {
       const analysisOf = (file: ISOFile): SampleAnalysis => extractSampleAnalysis(file, 1, 15360);
       /** Where the cut's seek finds the keyframes, and how far its clock runs ahead of mediabunny's. */
@@ -930,6 +931,9 @@ describe("extractSampleAnalysis", () => {
         expect(clockOf(editedFile(null))).toEqual([[0, 3, 6], null]);
         expect(clockOf(editedFile([]))).toEqual([[0, 3, 6], null]);
         expect(clockOf(editedFile([edit(9000, 1024)]))).toEqual([[0, 3, 6], null]);
+        // From the media's start, as ffmpeg writes the list of an encode without B-frames; the frames
+        // are shown from 1024 ticks on, so the edit runs a little past 9 s to reach the last one.
+        expect(clockOf(editedFile([edit(9100, 0)]))).toEqual([[0, 3, 6], null]);
         expect(clockOf(editedFile([edit(33, -1), edit(9000, 1024)]))).toEqual([
           [507 / 15360, 46587 / 15360, 92667 / 15360],
           null,
@@ -941,14 +945,14 @@ describe("extractSampleAnalysis", () => {
 
       // ffmpeg drops the frames between the edits, and mediabunny shows every frame from the first
       // edit's on. The keyframes are found by their decode times, two frames before they are shown.
-      it("is the file's own under a list of several edits, moved by the first edit", () => {
+      it("is the file's raw clock under a list of several edits, moved by the first edit", () => {
         const analysis = analysisOf(editedFile([edit(3000, 1024), edit(3000, 47104)]));
         expect(analysis.rawShiftSec).toBe(1024 / 15360);
         expect(analysis.keyframeSeekTimesSec).toEqual([-1024 / 15360, 45056 / 15360, 91136 / 15360]);
         expect(analysis.keyframeTimestampsSec).toEqual([0, 3, 6]);
       });
 
-      // mediabunny holds the video back by the empty edit, so its clock runs behind the file's.
+      // mediabunny holds the video back by the empty edit, so its clock runs behind the file's raw one.
       it("runs behind mediabunny's where an empty edit holds the video back further than the edit starts it", () => {
         expect(clockOf(editedFile([edit(100, -1), edit(3000, 1024), edit(3000, 47104)]))).toEqual([
           [512 / 15360, 46592 / 15360, 92672 / 15360],
@@ -956,14 +960,14 @@ describe("extractSampleAnalysis", () => {
         ]);
       });
 
-      // mediabunny ignores a list whose edit plays at another rate, so its clock is the file's.
+      // mediabunny ignores a list whose edit plays at another rate, so its clock is the file's raw one.
       it.each([
         { label: "twice the speed", list: [edit(4500, 1024, [2, 0])] },
         { label: "half the speed", list: [edit(18000, 1024, [0, -32768])] },
         // Long enough to run past the last frame at rate 1, as ffmpeg plays it.
         { label: "one and a half times the speed", list: [edit(9100, 1024, [1, -32768])] },
         { label: "a frame held still", list: [edit(1000, 1024, [0, 0]), edit(8000, 1024)] },
-      ])("is the file's own under an edit at $label", ({ list }) => {
+      ])("is the file's raw clock under an edit at $label", ({ list }) => {
         expect(clockOf(editedFile(list))).toEqual([[0, 3, 6], 0]);
       });
 
@@ -1018,7 +1022,7 @@ describe("extractSampleAnalysis", () => {
         });
 
         // ffmpeg takes only an empty first entry as the delay, and the entry after it as the edit.
-        it("is the file's own, moved by mediabunny's edit, wherever ffmpeg moves the frames otherwise", () => {
+        it("is the file's raw clock, moved by mediabunny's edit, wherever ffmpeg moves the frames otherwise", () => {
           expect(clockOf(fragmented([edit(100, -1), edit(100, -1), edit(9000, 1024)]))).toEqual([
             [2048 / 15360, 48128 / 15360, 94208 / 15360],
             -2048 / 15360,

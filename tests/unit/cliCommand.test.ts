@@ -292,14 +292,22 @@ describe("buildFfmpegArgs", () => {
 describe("buildCutArgs", () => {
   /** The file's keyframes as the cut reads them: where each is shown, the times ffmpeg's seek finds
    * them by (their own unless given), how much later than it is shown a frame can be decoded, and how
-   * far ahead the file's own clock runs where its edit list is ignored (null where it is not). */
+   * far ahead the file's raw clock runs where its edit list is ignored (null where it is not); and the
+   * tracks a cut with the list ignored maps, video 1 and audio 2. */
   function timeline(
     keyframes: number[],
     seekTimes = keyframes,
     decodeLagSec = 0,
     rawShiftSec: number | null = null,
   ): CutTimeline {
-    return { keyframeTimestampsSec: keyframes, keyframeSeekTimesSec: seekTimes, decodeLagSec, rawShiftSec };
+    return {
+      keyframeTimestampsSec: keyframes,
+      keyframeSeekTimesSec: seekTimes,
+      decodeLagSec,
+      rawShiftSec,
+      videoTrackId: 1,
+      audioTrackId: 2,
+    };
   }
 
   /** Where the cut of `window` seeks to and how long it runs for, given the file's keyframes and the
@@ -374,10 +382,14 @@ describe("buildCutArgs", () => {
   });
 
   // A list ffmpeg plays otherwise than mediabunny (several edits, another rate, one ending early): the
-  // file is read with its list ignored, every frame at its own time, which runs ahead of mediabunny's
-  // by the edit mediabunny reads. The seek moves onto that clock; the cut's length, counted from the
-  // seek, stays as it was.
-  it("reads a file whose edit list ffmpeg plays otherwise with the list ignored, seeking on its own clock", () => {
+  // video is read with its list ignored, every frame at its own time, which runs ahead of mediabunny's
+  // by the edit mediabunny reads. The seek moves onto that raw clock; the cut's length, counted from
+  // the seek, stays as it was. The audio is read again under its own list, seeked to the stretch's
+  // start: a trim that QuickTime or AVFoundation passes through starts the video's media at the
+  // keyframe before the trim point and the audio's at the trim point, so on the video's raw clock the
+  // audio ends that much early, and stretches near the end were cut with little or none of it. The
+  // audio is moved onto the seek's clock, so both start where they did in a single reading.
+  it("reads the video of a file whose edit list ffmpeg plays otherwise on its raw clock, the audio under its list", () => {
     const keyframes = [0, 2, 4, 6, 8, 10];
     const shift = 1024 / 15360;
     expect(
@@ -392,6 +404,20 @@ describe("buildCutArgs", () => {
       String(7 + shift),
       "-i",
       "in.mp4",
+      "-seek2any",
+      "1",
+      "-seek_timestamp",
+      "1",
+      "-ss",
+      "6",
+      "-itsoffset",
+      "-1",
+      "-i",
+      "in.mp4",
+      "-map",
+      "0:#1",
+      "-map",
+      "1:#2?",
       "-t",
       "1",
       "-c",
@@ -401,10 +427,40 @@ describe("buildCutArgs", () => {
       "cut.mp4",
     ]);
     // A clock behind mediabunny's, where an empty edit holds the video back further than the edit
-    // starts it, and the file's own, where mediabunny ignores a list at another rate.
+    // starts it, and the file's raw clock itself, where mediabunny ignores a list at another rate.
     expect(seekAndLength({ startSeconds: 6, seconds: 2 }, keyframes, keyframes, 0, -0.25)).toEqual(["6.75", "1"]);
     const unmoved = buildCutArgs({ startSeconds: 6, seconds: 2 }, timeline(keyframes, keyframes, 0, 0), "a", "b");
     expect(unmoved.slice(0, 7)).toEqual(["-y", "-ignore_editlist", "1", "-seek_timestamp", "1", "-ss", "7"]);
+  });
+
+  it("reads such a file once, mapping its video alone, where it has no audio to copy", () => {
+    const flagged = { ...timeline([0, 2, 4, 6], undefined, 0, 0.5), audioTrackId: null };
+    expect(buildCutArgs({ startSeconds: 2, seconds: 2 }, flagged, "in.mp4", "cut.mp4")).toEqual([
+      "-y",
+      "-ignore_editlist",
+      "1",
+      "-seek_timestamp",
+      "1",
+      "-ss",
+      "3.5",
+      "-i",
+      "in.mp4",
+      "-map",
+      "0:#1",
+      "-t",
+      "1",
+      "-c",
+      "copy",
+      "-avoid_negative_ts",
+      "make_zero",
+      "cut.mp4",
+    ]);
+  });
+
+  it("maps the first video stream of such a file where its track id is not known", () => {
+    const flagged = { ...timeline([0, 2, 4, 6], undefined, 0, 0.5), videoTrackId: null };
+    const args = buildCutArgs({ startSeconds: 2, seconds: 2 }, flagged, "in.mp4", "cut.mp4");
+    expect(args.slice(args.indexOf("-map"), args.indexOf("-map") + 4)).toEqual(["-map", "0:v:0", "-map", "1:#2?"]);
   });
 
   it("takes the keyframes' own times where the file gives no times for its seek", () => {
@@ -421,6 +477,10 @@ describe("buildCutArgs", () => {
   // in exponent form and ffmpeg refuses as a time.
   it("writes a seek a hair off zero in a form ffmpeg reads", () => {
     expect(seekAndLength({ startSeconds: 0, seconds: 2 }, [0, 0.3], [-0.3, 0.1 + 0.2])[0]).toBe("0.000000");
+    // And the audio's offset from it, where the audio is read again.
+    const flagged = timeline([0, 0.3], [-0.3, 0.1 + 0.2], 0, 0);
+    const args = buildCutArgs({ startSeconds: 0, seconds: 2 }, flagged, "in.mp4", "cut.mp4");
+    expect(args[args.indexOf("-itsoffset") + 1]).toBe("-0.000000");
   });
 });
 

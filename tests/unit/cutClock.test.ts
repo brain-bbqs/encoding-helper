@@ -6,33 +6,22 @@
 // timescale, each entry's rate, the moov's own time-to-sample table) as the parser reads them.
 
 import { describe, expect, it } from "vitest";
-import { extractSampleAnalysis } from "../../src/lib/mp4boxParser";
 import type { SampleAnalysis } from "../../src/lib/types";
 import {
-  COMPOSITION_DELAY_TICKS,
+  FIRST_FRAME_TICKS as FIRST,
   FRAME_TICKS,
   type Mp4Edit,
+  mp4Edit as edit,
   type Mp4Options,
   TIMESCALE,
   writeVideoMp4,
 } from "../fixtures/mp4Writer";
-import { mp4File, parseMp4 } from "./helpers/mp4Files";
+import { analysisOfMp4 } from "./helpers/mp4Files";
 
 /** The app's reading of the file the writer makes with `edits` and `options`. */
-async function analysisOf(edits: Mp4Edit[] | undefined, options: Mp4Options = {}): Promise<SampleAnalysis> {
-  const { mp4boxFile, info } = await parseMp4(mp4File(writeVideoMp4(edits, options)));
-  const track = info.videoTracks[0];
-  return extractSampleAnalysis(mp4boxFile, track.id, track.timescale);
+function analysisOf(edits: Mp4Edit[] | undefined, options: Mp4Options = {}): Promise<SampleAnalysis> {
+  return analysisOfMp4(writeVideoMp4(edits, options));
 }
-
-/** One edit: `segmentDuration` in the movie's ticks, `mediaTime` in the track's 15360ths, at `rate`
- * (16.16 fixed point). */
-function edit(segmentDuration: number, mediaTime: number, rate = 0x10000): Mp4Edit {
-  return { segmentDuration, mediaTime, rate };
-}
-
-/** Where the first frame sits in the media: x264's two-frame delay. */
-const FIRST = COMPOSITION_DELAY_TICKS;
 
 // The writer's 27 frames run 0.9 s, 540 of QuickTime's 600 ticks a second; its last frame is shown 520
 // in. Each list with how far ahead of mediabunny's the clock a cut reads the file by runs, or null
@@ -40,6 +29,8 @@ const FIRST = COMPOSITION_DELAY_TICKS;
 const LISTS: { name: string; edits: Mp4Edit[] | undefined; options?: Mp4Options; shift: number | null }[] = [
   { name: "no edit list", edits: undefined, shift: null },
   { name: "x264's edit", edits: [edit(900, FIRST)], shift: null },
+  // What ffmpeg writes for an encode without B-frames, running past where the last frame is shown.
+  { name: "an edit from the media's start", edits: [edit(960, 0)], shift: null },
   { name: "an empty edit ahead of x264's", edits: [edit(33, -1), edit(900, FIRST)], shift: null },
   { name: "several edits", edits: [edit(300, FIRST), edit(600, FIRST + 10 * FRAME_TICKS)], shift: FIRST / TIMESCALE },
   { name: "an edit at twice the speed", edits: [edit(450, FIRST, 0x20000)], shift: 0 },

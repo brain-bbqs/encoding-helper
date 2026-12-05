@@ -86,7 +86,8 @@ export interface SampleAnalysis {
    * The times ffmpeg's seek finds those same keyframes by, in the same order: their decode times,
    * which on B-frame files without an edit list come a couple of frames before they are shown, and
    * which a seek has to be past to start on the keyframe (see buildCutArgs). On a file cut with its
-   * edit list ignored (see rawShiftSec), those on the file's own clock less that shift.
+   * edit list ignored (see rawShiftSec), their decode times on the file's raw clock, each held back by
+   * the decode lag (see decodeLagSec), less that shift.
    */
   keyframeSeekTimesSec: number[];
   /**
@@ -117,8 +118,8 @@ export interface SampleAnalysis {
    * Null for a file whose edit list ffmpeg reads as mediabunny does, or that has none. For one it
    * reads otherwise (several edits, an edit at another rate, of no length or ending before the last
    * frame, see ffmpegReadsEditListAlike), how many seconds ahead of its time here every frame is on
-   * the file's own clock: stretches are cut out of it with the list ignored, on that clock (see
-   * buildCutArgs).
+   * the file's raw clock, the one ffmpeg reads it by with the list ignored: stretches have their video
+   * cut out of it on that clock (see buildCutArgs).
    */
   rawShiftSec: number | null;
 }
