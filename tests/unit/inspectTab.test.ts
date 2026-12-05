@@ -5,7 +5,12 @@ import { VIDEO_TRACK as SHARED_VIDEO_TRACK } from "../fixtures/state";
 import { resetState, state } from "../../src/lib/state";
 import type { CodecInfo, DeclaredBitrate, SampleInfo, TrackInfo } from "../../src/lib/types";
 import { renderAtomMap } from "../../src/ui/atomsTab";
-import { renderBitrateTimelineSection, renderInspectHead, renderInspectTail } from "../../src/ui/inspectTab";
+import {
+  overviewRows,
+  renderBitrateTimelineSection,
+  renderInspectHead,
+  renderInspectTail,
+} from "../../src/ui/inspectTab";
 import { mountInspectToc } from "../../src/ui/inspectToc";
 import { renderGopStructure } from "../../src/ui/seekTab";
 import { gridItem, gridRows, gridValue } from "./helpers/grid";
@@ -518,6 +523,42 @@ describe("the overview and track cards", () => {
       { label: "Overall Bitrate", value: "533 kbps", info: true, sm: false },
       { label: "MIME Type", value: "video/mp4", info: true, sm: true },
     ]);
+  });
+
+  // The duration is how much of the file can be read, and says so, with why in its ⓘ.
+  it("calls the duration of a file whose later fragments point at the wrong bytes the readable part", () => {
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    const panel = document.createElement("div");
+    renderInspectHead(panel);
+    expect(gridRows(panel.querySelector(".section .grid")!)[1]).toEqual({
+      label: "Duration",
+      value: "3.000 s readable",
+      info: true,
+      sm: false,
+    });
+    expect(overviewRows()[1].info).toContain(
+      "<code>global_sidx</code> is among its <code>-movflags</code> but neither " +
+        "<code>default_base_moof</code> nor <code>omit_tfhd_offset</code> is",
+    );
+  });
+
+  // Every frame's size and time is in the file's tables, those past where it stops being readable
+  // included, and the file's bytes are all of them: over the readable seconds alone, the figures
+  // would be the whole file's bitrate run ten times as fast.
+  it("takes the overall bitrate and the bitrate card over the whole file where only part can be read", () => {
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    state.wholeDuration = 30;
+    const panel = document.createElement("div");
+    renderInspectHead(panel);
+    renderInspectTail(panel);
+    // 2,000,000 bytes over 30 s, and 600 frames of 1000 bytes over 30 s, evenly.
+    expect(gridValue(panel, "Overall Bitrate")).toBe("533 kbps");
+    expect(gridValue(panel, "Average")).toBe("160 kbps");
+    expect(gridValue(panel, "Peak Window")).toBe("160 kbps");
   });
 
   // A file whose header gives no duration has no rate to divide by, so the overview and the bitrate

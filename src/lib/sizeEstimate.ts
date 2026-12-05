@@ -195,6 +195,9 @@ export function estimateSizeSavings(input: SizeEstimateInput): SizeEstimate | nu
   };
 }
 
+/** How far apart two lengths or ends of a stretch may be and still be read as the same second. */
+const SECONDS_TOLERANCE = 0.001;
+
 /**
  * The stretches a run should cover, reusing the last run's wherever they still answer the question.
  *
@@ -214,7 +217,7 @@ export function windowsForRun(
   snap: (t: number) => number = (t) => t,
 ): SampleWindow[] {
   const wanted = Math.max(1, count);
-  if (kept.length === wanted && kept.every((w) => Math.abs(w.seconds - seconds) < 0.001)) return kept;
+  if (kept.length === wanted && kept.every((w) => Math.abs(w.seconds - seconds) < SECONDS_TOLERANCE)) return kept;
   return pickSampleWindows(totalSeconds, seconds, wanted).map((w) => ({
     startSeconds: snap(w.startSeconds),
     seconds: w.seconds,
@@ -234,9 +237,9 @@ export function windowsForRun(
  * band, so it lands anywhere in the file.
  */
 export function pickSampleWindows(totalSeconds: number, seconds: number, count: number): SampleWindow[] {
-  if (!(totalSeconds > 0) || !(seconds > 0)) return [];
-  const length = Math.min(seconds, totalSeconds);
-  const wanted = Math.min(Math.max(1, count), Math.floor(totalSeconds / length));
+  const shape = sampleWindowShape(totalSeconds, seconds, count);
+  if (!shape) return [];
+  const { length, count: wanted } = shape;
   const band = totalSeconds / wanted;
   const windows: SampleWindow[] = [];
   for (let i = 0; i < wanted; i++) {
@@ -247,6 +250,46 @@ export function pickSampleWindows(totalSeconds: number, seconds: number, count: 
     windows.push({ startSeconds: start, seconds: length });
   }
   return windows;
+}
+
+/**
+ * How many stretches, and how long, pickSampleWindows takes from a file of `totalSeconds` when asked
+ * for `count` of `seconds`: as many and as long as asked, as far as the file has room for them, and
+ * at least one. Null when there is nothing to take them from.
+ */
+function sampleWindowShape(
+  totalSeconds: number,
+  seconds: number,
+  count: number,
+): { length: number; count: number } | null {
+  if (!(totalSeconds > 0) || !(seconds > 0)) return null;
+  const length = Math.min(seconds, totalSeconds);
+  return { length, count: Math.min(Math.max(1, count), Math.floor(totalSeconds / length)) };
+}
+
+/**
+ * Whether `windows` are stretches pickSampleWindows could have drawn for `count` of `seconds` from
+ * the file as it reads now, `totalSeconds` long: as many as it takes, each as long, and each inside
+ * the file.
+ *
+ * The same file does not always read the same length from one build to the next. mediabunny before
+ * 1.66 read an MP4 that keeps its first fragment in the moov (ffmpeg's `-movflags frag_keyframe`) as
+ * that fragment alone, so a 30 s file read as 3 s, had room for one two-second stretch where three
+ * were asked for, and had every stretch drawn from its first seconds. Stretches remembered from then
+ * do not answer what is asked of the whole file.
+ */
+export function windowsFitFile(windows: SampleWindow[], totalSeconds: number, seconds: number, count: number): boolean {
+  const shape = sampleWindowShape(totalSeconds, seconds, count);
+  return (
+    shape != null &&
+    windows.length === shape.count &&
+    windows.every(
+      (w) =>
+        Math.abs(w.seconds - shape.length) < SECONDS_TOLERANCE &&
+        w.startSeconds >= 0 &&
+        w.startSeconds + w.seconds <= totalSeconds + SECONDS_TOLERANCE,
+    )
+  );
 }
 
 /** The seconds a run's stretches add up to. */

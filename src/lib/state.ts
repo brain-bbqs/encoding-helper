@@ -34,6 +34,8 @@ function initialAppState(): AppState {
     keyframeTimestampsSec: [],
     keyframeSeekTimesSec: [],
     decodeLagSec: 0,
+    unreadableFromSec: null,
+    wholeDuration: null,
     seekResults: null,
     reencodeResult: null,
   };

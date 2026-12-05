@@ -28,7 +28,7 @@
     "@brain-bbqs/utils": "^0.2.0",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
-    "mediabunny": "^1.50.8",
+    "mediabunny": "1.66.5",
     "mp4box": "^0.5.2"
   },
   "devDependencies": {
