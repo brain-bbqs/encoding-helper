@@ -31,6 +31,16 @@ export const FRAME_TICKS = TIMESCALE / 30;
  * so that no B-frame is shown before it is decoded, which is the delay x264's edit list takes off. */
 export const COMPOSITION_DELAY_TICKS = 2 * FRAME_TICKS;
 
+/** Where the first frame shown sits in the media, in the track's ticks: x264's two-frame delay, the
+ * media time x264's edit list starts the video at. */
+export const FIRST_FRAME_TICKS = COMPOSITION_DELAY_TICKS;
+
+/** One edit list entry (see Mp4Edit): `segmentDuration` in the movie's ticks, `mediaTime` in the
+ * track's, at `rate` (16.16 fixed point). */
+export function mp4Edit(segmentDuration: number, mediaTime: number, rate = 0x10000): Mp4Edit {
+  return { segmentDuration, mediaTime, rate };
+}
+
 /** The frames of a group in the order they are decoded, by their place in presentation order: each
  * P-frame ahead of the two B-frames shown before it, the way x264 writes `-bf 2`. */
 const GOP_DECODE_ORDER = [0, 3, 1, 2, 6, 4, 5, 8, 7];
