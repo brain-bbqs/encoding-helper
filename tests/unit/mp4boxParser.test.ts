@@ -202,6 +202,7 @@ describe("withoutKeyframes", () => {
       decodeLagSec: 0,
       unreadableFromSec: null,
       frameTimesSec: [0, 1 / 30],
+      rawShiftSec: null,
     };
     expect(withoutKeyframes(analysis)).toEqual({
       ...analysis,
@@ -718,26 +719,48 @@ describe("extractSampleAnalysis", () => {
       };
     }
 
+    /** How editedFile writes the file beyond its lists. */
+    interface EditedFileOptions {
+      /** Leaves the moov's own sample table empty, as a fragmented file whose frames are all in its
+       * fragments has it; otherwise the moov's time-to-sample table counts the frames. */
+      fragmented?: boolean;
+      /** The movie's ticks per second, which the lists' lengths are counted in: 1000 unless given. */
+      movieTimescale?: number;
+      /** How long after it is decoded every frame is shown, in the track's ticks: two frames, as x264
+       * writes B-frames, unless given; less than none for a file decoding its frames after they are
+       * shown, as negative composition offsets have it. */
+      compositionTicks?: number;
+    }
+
     /**
      * 270 frames of video at 30 fps in a track timed in 15360ths of a second, with a keyframe every
      * 90 and every composition time two frames on from its decode time, the way x264 writes B-frames;
      * `edits` is the track's edit list (none when null) under a movie timed in 1000ths of a second.
-     * A second track, the audio, carries `audioEdits`.
+     * A second track, the audio, carries `audioEdits`. `options` change the file as they say.
      */
-    function editedFile(edits: MP4BoxEditListEntry[] | null, audioEdits: MP4BoxEditListEntry[] = []): ISOFile {
+    function editedFile(
+      edits: MP4BoxEditListEntry[] | null,
+      audioEdits: MP4BoxEditListEntry[] = [],
+      options: EditedFileOptions = {},
+    ): ISOFile {
       const samples = Array.from({ length: 270 }, (_, i) => ({
         size: 1000,
-        cts: i * 512 + 1024,
+        cts: i * 512 + (options.compositionTicks ?? 1024),
         dts: i * 512,
         is_sync: i % 90 === 0,
       }));
+      const stbl = { stts: { sample_counts: options.fragmented ? [] : [samples.length] } };
       return {
         getTrackSamplesInfo: () => samples,
         moov: {
-          mvhd: { timescale: 1000 },
+          mvhd: { timescale: options.movieTimescale ?? 1000 },
           traks: [
             { tkhd: { track_id: 2 }, edts: { elst: { entries: audioEdits } } },
-            { tkhd: { track_id: 1 }, ...(edits ? { edts: { elst: { entries: edits } } } : {}) },
+            {
+              tkhd: { track_id: 1 },
+              ...(edits ? { edts: { elst: { entries: edits } } } : {}),
+              mdia: { minf: { stbl } },
+            },
           ],
         },
       } as unknown as ISOFile;
@@ -854,6 +877,16 @@ describe("extractSampleAnalysis", () => {
       expect(keyframes(file)).toEqual(RAW);
     });
 
+    // ffmpeg's playing of such a list empties the file's index; read with the list ignored, every frame
+    // is where mp4box puts it.
+    it("cuts a file with no timescale to place its edits by with the list ignored", () => {
+      const file = editedFile([edit(100, -1), edit(9000, 1024)]);
+      delete file.moov!.mvhd;
+      const analysis = extractSampleAnalysis(file, 1, 15360);
+      expect(analysis.rawShiftSec).toBe(0);
+      expect(analysis.keyframeSeekTimesSec).toEqual([0, 3, 6]);
+    });
+
     describe("the times ffmpeg's seek finds the keyframes by", () => {
       const seekTimes = (file: ISOFile): number[] => extractSampleAnalysis(file, 1, 15360).keyframeSeekTimesSec;
 
@@ -876,6 +909,125 @@ describe("extractSampleAnalysis", () => {
 
       it("are held back by the length of an empty edit ahead of the list's first frame", () => {
         expect(seekTimes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      });
+    });
+
+    // ffmpeg plays the list of a file whose moov holds its frames: empty edits hold the video back,
+    // then each edit shows its part of the media, cut to its length, at rate 1. Where that is not what
+    // mediabunny shows, the cuts read the file with the list ignored, every frame at its own time, and
+    // seek on that clock: mediabunny's moved by the edit it reads (see SampleAnalysis.rawShiftSec).
+    describe("the clock a cut reads the file by", () => {
+      const analysisOf = (file: ISOFile): SampleAnalysis => extractSampleAnalysis(file, 1, 15360);
+      /** Where the cut's seek finds the keyframes, and how far its clock runs ahead of mediabunny's. */
+      const clockOf = (file: ISOFile): [number[], number | null] => {
+        const analysis = analysisOf(file);
+        return [analysis.keyframeSeekTimesSec, analysis.rawShiftSec];
+      };
+
+      // Empty edits, of any length and however many, and then one edit from some frame on, running
+      // past the last one at rate 1: what x264 writes, and how `ffmpeg -ss … -c copy` trims a file.
+      it("is ffmpeg's own under a list it reads as mediabunny does", () => {
+        expect(clockOf(editedFile(null))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(9000, 1024)]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(33, -1), edit(9000, 1024)]))).toEqual([
+          [507 / 15360, 46587 / 15360, 92667 / 15360],
+          null,
+        ]);
+        expect(clockOf(editedFile([edit(250, -1), edit(250, -1), edit(9000, 1024)]))).toEqual([[0.5, 3.5, 6.5], null]);
+        expect(clockOf(editedFile([edit(0, -1), edit(9000, 1024)]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(7700, 20992)]))).toEqual([[-1.3, 1.7, 4.7], null]);
+      });
+
+      // ffmpeg drops the frames between the edits, and mediabunny shows every frame from the first
+      // edit's on. The keyframes are found by their decode times, two frames before they are shown.
+      it("is the file's own under a list of several edits, moved by the first edit", () => {
+        const analysis = analysisOf(editedFile([edit(3000, 1024), edit(3000, 47104)]));
+        expect(analysis.rawShiftSec).toBe(1024 / 15360);
+        expect(analysis.keyframeSeekTimesSec).toEqual([-1024 / 15360, 45056 / 15360, 91136 / 15360]);
+        expect(analysis.keyframeTimestampsSec).toEqual([0, 3, 6]);
+      });
+
+      // mediabunny holds the video back by the empty edit, so its clock runs behind the file's.
+      it("runs behind mediabunny's where an empty edit holds the video back further than the edit starts it", () => {
+        expect(clockOf(editedFile([edit(100, -1), edit(3000, 1024), edit(3000, 47104)]))).toEqual([
+          [512 / 15360, 46592 / 15360, 92672 / 15360],
+          -512 / 15360,
+        ]);
+      });
+
+      // mediabunny ignores a list whose edit plays at another rate, so its clock is the file's.
+      it.each([
+        { label: "twice the speed", list: [edit(4500, 1024, [2, 0])] },
+        { label: "half the speed", list: [edit(18000, 1024, [0, -32768])] },
+        // Long enough to run past the last frame at rate 1, as ffmpeg plays it.
+        { label: "one and a half times the speed", list: [edit(9100, 1024, [1, -32768])] },
+        { label: "a frame held still", list: [edit(1000, 1024, [0, 0]), edit(8000, 1024)] },
+      ])("is the file's own under an edit at $label", ({ list }) => {
+        expect(clockOf(editedFile(list))).toEqual([[0, 3, 6], 0]);
+      });
+
+      // ffmpeg shows nothing of an edit of no length in a file whose moov holds its frames, where
+      // mediabunny takes it as the edit.
+      it("is moved by an edit of no length", () => {
+        expect(clockOf(editedFile([edit(0, 1024)]))).toEqual([
+          [-1024 / 15360, 45056 / 15360, 91136 / 15360],
+          1024 / 15360,
+        ]);
+        expect(clockOf(editedFile([edit(0, 5000), edit(0, -1), edit(9000, 1024)]))[1]).toBe(5000 / 15360);
+      });
+
+      // ffmpeg shows the first frame again over an empty edit after the last one.
+      it("is moved by the edit under a list ending on an empty edit", () => {
+        expect(clockOf(editedFile([edit(9000, 1024), edit(100, -1)]))[1]).toBe(1024 / 15360);
+      });
+
+      // Running on past the last frame, as an edit ffmpeg reads as mediabunny does would.
+      it("is moved by an edit from before the media's start", () => {
+        expect(clockOf(editedFile([edit(9100, -2)]))).toEqual([[2 / 15360, 46082 / 15360, 92162 / 15360], -2 / 15360]);
+      });
+
+      // ffmpeg stops the video at the edit's end, dropping every frame shown there or later: here the
+      // last, which an edit 269 frames long, at 600 ticks a second as QuickTime counts them, leaves out.
+      it("is moved by a single edit ending before the last frame is shown, and only then", () => {
+        const short = editedFile([edit(5380, 1024)], [], { movieTimescale: 600 });
+        expect(clockOf(short)[1]).toBe(1024 / 15360);
+        expect(clockOf(editedFile([edit(5400, 1024)], [], { movieTimescale: 600 }))[1]).toBe(null);
+      });
+
+      // Each frame's decode time is held back by the most any frame is decoded after it is shown, as
+      // ffmpeg holds them back, so none comes after its frame is shown.
+      it("holds the decode times back by the decode lag of a file decoding frames after they are shown", () => {
+        const late = editedFile([edit(3000, 1024), edit(3000, 47104)], [], { compositionTicks: -512 });
+        expect(clockOf(late)).toEqual([[-1536 / 15360, 44544 / 15360, 90624 / 15360], 1024 / 15360]);
+      });
+
+      // A fragmented file whose moov holds no frames has ffmpeg move every frame by the list's first
+      // entry, less an empty one ahead of it, and trim nothing: mediabunny's reading wherever that comes
+      // to the same.
+      describe("with every frame in the file's fragments", () => {
+        const fragmented = (list: MP4BoxEditListEntry[]): ISOFile => editedFile(list, [], { fragmented: true });
+
+        it("is ffmpeg's own wherever ffmpeg moves the frames as far as mediabunny", () => {
+          expect(clockOf(fragmented([edit(0, 1024)]))).toEqual([[0, 3, 6], null]);
+          expect(clockOf(fragmented([edit(3000, 1024), edit(3000, 47104)]))).toEqual([[0, 3, 6], null]);
+          expect(clockOf(fragmented([edit(100, -1), edit(9000, 1024)]))).toEqual([[0.1, 3.1, 6.1], null]);
+          // 33 ms is 506.88 of the track's ticks, which ffmpeg rounds to the nearest, as mediabunny does.
+          expect(clockOf(fragmented([edit(33, -1), edit(9000, 1024)]))[1]).toBe(null);
+          expect(clockOf(fragmented([edit(7700, 20992)]))).toEqual([[-1.3, 1.7, 4.7], null]);
+        });
+
+        // ffmpeg takes only an empty first entry as the delay, and the entry after it as the edit.
+        it("is the file's own, moved by mediabunny's edit, wherever ffmpeg moves the frames otherwise", () => {
+          expect(clockOf(fragmented([edit(100, -1), edit(100, -1), edit(9000, 1024)]))).toEqual([
+            [2048 / 15360, 48128 / 15360, 94208 / 15360],
+            -2048 / 15360,
+          ]);
+          expect(clockOf(fragmented([edit(4500, 1024, [2, 0])]))).toEqual([[0, 3, 6], 0]);
+          expect(clockOf(fragmented([edit(9000, -2)]))[1]).toBe(-2 / 15360);
+          // An empty edit alone holds every frame back in ffmpeg, where mediabunny reads no list at all.
+          expect(clockOf(fragmented([edit(100, -1)]))).toEqual([[0, 3, 6], 0]);
+        });
       });
     });
   });

@@ -592,6 +592,18 @@ describe("prepareRun", () => {
     ]);
   });
 
+  // A file whose edit list ffmpeg plays otherwise than mediabunny: each cut reads it with the list
+  // ignored and seeks on its own clock, here a quarter second ahead of mediabunny's.
+  it("cuts a file whose edit list ffmpeg plays otherwise with the list ignored, on the file's own clock", async () => {
+    state.rawShiftSec = 0.25;
+    const ui = controls();
+    await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(core.execs.map((args) => args.slice(0, 11))).toEqual([
+      ["-y", "-ignore_editlist", "1", "-seek_timestamp", "1", "-ss", "1.25", "-i", "et_in.mp4", "-t", "1"],
+      ["-y", "-ignore_editlist", "1", "-seek_timestamp", "1", "-ss", "7.25", "-i", "et_in.mp4", "-t", "1"],
+    ]);
+  });
+
   // Keyframes a second apart under two-second stretches: a seek half way into the stretch would
   // land in the next GOP, which ffmpeg cuts from, a whole GOP after the stretch's start.
   it("seeks no further into a stretch than half way to the keyframe after its start", async () => {

@@ -138,6 +138,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     decodeLagSec: 0,
     unreadableFromSec: null,
     frameTimesSec: [],
+    rawShiftSec: null,
   }),
   extractDeclaredBitrate: () => null,
 }));
@@ -1534,6 +1535,45 @@ describe("running the sweep", () => {
       });
       const cut = buildCutArgs(window, { ...state, decodeLagSec: lag }, "in.mp4", "cut.mp4");
       const key = measurementKey(await videoChecksum(state.source!), [...encode, ...cut], [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
+
+  // A file whose edit list ffmpeg plays otherwise than mediabunny has its stretches cut with the list
+  // ignored, and a build that cut them under the list copied other frames: a square remembered over
+  // those cuts is measured again, and one over the cuts this file gets is read back. A trimmed
+  // stretch is read with the list ignored whatever it holds, so its square is read back as it was.
+  it.each([
+    { label: "cut, under the list", cut: true, shift: null, fromCache: false, bytes: 300 },
+    { label: "cut, with the list ignored", cut: true, shift: 0.0625, fromCache: true, bytes: 999 },
+    { label: "trimmed", cut: false, shift: null, fromCache: true, bytes: 999 },
+  ])(
+    "reads a square back only over the cuts a file whose list ffmpeg plays otherwise gets ($label)",
+    async ({ cut, shift, fromCache, bytes }) => {
+      loadClip();
+      if (!cut) state.keyframeTimestampsSec = [];
+      state.frameTimesSec = frameTimes(600);
+      state.rawShiftSec = 0.0625;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+        startVideoAtZero: true,
+        stretchSeconds: 2,
+      });
+      const remembered = cut
+        ? [...encode, ...buildCutArgs(window, { ...state, rawShiftSec: shift }, "in.mp4", "cut.mp4")]
+        : buildTrimArgs(matrixCliState(cli, combo), currentVideoInfo()!, window, state, "in.mp4", "out.mp4");
+      const key = measurementKey(await videoChecksum(state.source!), remembered, [window]);
       matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
       await matrixCache.flush();
 

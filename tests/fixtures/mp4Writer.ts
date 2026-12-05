@@ -8,7 +8,8 @@
 // keyframe) and padding; only the decoder configuration has to be a real one, since mediabunny reads
 // the SPS in it when it opens the track.
 
-/** One edit list entry: `segmentDuration` in the movie's ticks (MOVIE_TIMESCALE a second),
+/** One edit list entry: `segmentDuration` in the movie's ticks (MOVIE_TIMESCALE a second, unless the
+ * file is written with others, see Mp4Options.movieTimescale),
  * `mediaTime` in the track's (TIMESCALE; -1 for an empty edit), at `rate` (16.16 fixed point, as the
  * box stores it; 1 when left out). */
 export interface Mp4Edit {
@@ -103,6 +104,9 @@ export interface Mp4Options {
    * began part-way into one does: those frames are left out, the times of the rest kept as they are
    * shown relative to one another. */
   skipFirst?: number;
+  /** The movie's ticks per second, which the edit list's lengths are counted in: MOVIE_TIMESCALE
+   * unless given, or 600 as QuickTime counts them. */
+  movieTimescale?: number;
 }
 
 /** Every frame in decode order: its decode and composition times and whether it is a keyframe. */
@@ -129,7 +133,8 @@ function sampleBytes(sync: boolean): number[] {
 function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number, options: Mp4Options): Bytes {
   const all = frames(options);
   const trackTicks = all.length * FRAME_TICKS;
-  const movieTicks = Math.round((trackTicks / TIMESCALE) * MOVIE_TIMESCALE);
+  const movieTimescale = options.movieTimescale ?? MOVIE_TIMESCALE;
+  const movieTicks = Math.round((trackTicks / TIMESCALE) * movieTimescale);
   const avc1 = box(
     "avc1",
     zeros(6),
@@ -204,7 +209,7 @@ function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number, options: Mp4O
     0,
     u32(0),
     u32(0),
-    u32(MOVIE_TIMESCALE),
+    u32(movieTimescale),
     u32(movieTicks),
     u32(0x10000),
     u16(0x100),

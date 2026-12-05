@@ -86,7 +86,15 @@ declare module "mp4box" {
     mdia?: {
       /** What the track holds: "vide", "soun", and so on. */
       hdlr?: { handler?: string };
-      minf?: { stbl?: { stsd?: { entries?: MP4BoxSampleEntry[] }; stss?: MP4BoxSyncSampleBox } };
+      minf?: {
+        stbl?: {
+          stsd?: { entries?: MP4BoxSampleEntry[] };
+          stss?: MP4BoxSyncSampleBox;
+          /** The moov's own time-to-sample table, by runs of samples: empty in a fragmented file whose
+           * samples are all in its fragments. */
+          stts?: { sample_counts?: ArrayLike<number> };
+        };
+      };
     };
   }
 
