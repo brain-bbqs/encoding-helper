@@ -68,6 +68,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     unreadableFromSec: parsed.unreadableFromSec,
     // Not the samples' own times, so whether the load kept the parse's list or worked one out shows.
     frameTimesSec: [0, 0.5],
+    rawShiftSec: 0.125,
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
@@ -203,6 +204,7 @@ describe("loading a file", () => {
     expect(state.unreadableFromSec).toBe(null);
     // The parse's own, counted from the first frame: a file cut at its keyframes never counts them.
     expect(state.frameTimesSec).toEqual([0, 0.5]);
+    expect(state.rawShiftSec).toBe(0.125);
     expect(state.videoTrackId).toBe(1);
     expect(state.audioTrackId).toBeNull();
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
@@ -766,7 +768,7 @@ describe("what the load reads off the video's packets", () => {
     expect([state.videoTrackId, state.audioTrackId]).toEqual([4, 6]);
   });
 
-  it("forgets the frames and tracks with the file", async () => {
+  it("forgets the frames, tracks and clock with the file", async () => {
     const traks = [{ tkhd: { track_id: 2, flags: 3 }, mdia: { hdlr: { handler: "soun" } } }];
     parseWithMp4Box.mockResolvedValue({
       mp4boxFile: { moov: { traks } },
@@ -775,8 +777,10 @@ describe("what the load reads off the video's packets", () => {
     const loader = initFileLoadingUi(els, { onLoaded });
     await loader.loadFile(videoFile());
     expect(state.audioTrackId).toBe(2);
+    expect(state.rawShiftSec).toBe(0.125);
     els.resetBtn.click();
     expect(state.frameTimesSec).toEqual([]);
+    expect(state.rawShiftSec).toBeNull();
     expect(state.videoTrackId).toBeNull();
     expect(state.audioTrackId).toBeNull();
   });

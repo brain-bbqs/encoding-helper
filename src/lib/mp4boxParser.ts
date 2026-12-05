@@ -3,7 +3,14 @@
 // so it can jump past large mdat payloads it doesn't need to buffer rather than forcing us to read
 // them byte-for-byte.
 
-import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo, type MP4BoxSample, type MP4BoxTrak } from "mp4box";
+import MP4Box, {
+  type ISOFile,
+  type MP4BoxBox,
+  type MP4BoxEditListEntry,
+  type MP4BoxInfo,
+  type MP4BoxSample,
+  type MP4BoxTrak,
+} from "mp4box";
 import type { ChunkedSource } from "./chunkedSource";
 import type { NalLayout } from "./nalUnits";
 import type { AppState, BoxNode, DecodeStart, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
@@ -143,6 +150,67 @@ function editListTicks(
   return null;
 }
 
+/**
+ * Whether ffmpeg, reading track `trackId`'s edit list as it does by default, shows its frames where
+ * mediabunny does (see editListTicks), as far as a copy cut can tell; `samples` are the track's
+ * (mp4box's sample table). True for a track with no list. ffmpeg reads the list of a fragmented file
+ * whose moov holds none of its frames (an empty time-to-sample table) one way, and plays that of any
+ * other file (see fragmentedOffsetTicks and playsAsOneEdit). Without the movie's timescale the
+ * lengths cannot be read, and ffmpeg's reading of such a list is not mediabunny's.
+ */
+function ffmpegReadsEditListAlike(
+  mp4boxFile: ISOFile,
+  trackId: number,
+  timescale: number,
+  samples: MP4BoxSample[],
+): boolean {
+  const trak = trakOf(mp4boxFile, trackId);
+  const entries = trak?.edts?.elst?.entries ?? [];
+  if (entries.length === 0) return true;
+  const movieTimescale = mp4boxFile.moov?.mvhd?.timescale;
+  if (!movieTimescale) return false;
+  // In the track's ticks, rounded to the nearest as ffmpeg rounds them.
+  const ticks = (movieTicks: number): number => Math.round((movieTicks / movieTimescale) * timescale);
+  if (!trak?.mdia?.minf?.stbl?.stts?.sample_counts?.length) {
+    return fragmentedOffsetTicks(entries, ticks) === (editListTicks(mp4boxFile, trackId, timescale)?.offset ?? 0);
+  }
+  return playsAsOneEdit(entries, ticks, samples);
+}
+
+/**
+ * How far ffmpeg moves every frame of a fragmented file whose moov holds none of them back, in the
+ * track's ticks: by the first entry's media time, or the second's after an empty first entry, less
+ * that empty entry's length. It trims nothing, so this is mediabunny's reading wherever it comes to
+ * mediabunny's offset. `ticks` turns the movie's ticks into the track's.
+ */
+function fragmentedOffsetTicks(entries: MP4BoxEditListEntry[], ticks: (movieTicks: number) => number): number {
+  const lead = entries[0].media_time === -1 ? 1 : 0;
+  const start = Math.max(0, entries.at(lead)?.media_time ?? 0);
+  return start - (lead ? ticks(entries[0].segment_duration) : 0);
+}
+
+/**
+ * Whether ffmpeg's playing of the list shows `samples` as mediabunny does. ffmpeg holds the video back
+ * by the empty entries ahead of the first edit, as mediabunny does, then shows each edit's part of the
+ * media, cut to its length, at rate 1 whatever the list says. That is mediabunny's reading only for one
+ * edit, the last entry, at rate 1, from a media time of zero or more, and ending after the last frame
+ * is shown: a second edit drops or repeats frames, another rate leaves mediabunny ignoring the list,
+ * and an edit ending sooner, as one of no length does, stops the video there, ffmpeg dropping every
+ * frame shown at its end or later. `ticks` turns the movie's ticks into the track's.
+ */
+function playsAsOneEdit(
+  entries: MP4BoxEditListEntry[],
+  ticks: (movieTicks: number) => number,
+  samples: MP4BoxSample[],
+): boolean {
+  const at = entries.findIndex((e) => e.media_time !== -1);
+  const edit = entries[at];
+  if (at !== entries.length - 1 || edit.media_time < 0) return false;
+  if (edit.media_rate_integer !== 1 || edit.media_rate_fraction !== 0) return false;
+  const end = edit.media_time + ticks(edit.segment_duration);
+  return !samples.some((s) => s.cts >= end);
+}
+
 /** Track `trackId`'s box, or undefined for a track the moov does not hold (or a moov never read). */
 function trakOf(mp4boxFile: ISOFile, trackId: number): MP4BoxTrak | undefined {
   return mp4boxFile.moov?.traks?.find((t) => t.tkhd?.track_id === trackId);
@@ -199,13 +267,20 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const delay = edit?.delay ?? 0;
   const firstShown = samples.findIndex((s) => s.ctsSec >= delay / ts);
   const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
-  const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
 
   // Off the table as it is: an edit list moves a frame's decode time as it moves its composition
   // time. A loop rather than Math.max(...), which runs out of stack on a long recording's table.
   let decodeLagTicks = 0;
   for (const s of info) decodeLagTicks = Math.max(decodeLagTicks, s.dts - s.cts);
   const decodeLagSec = decodeLagTicks / ts;
+
+  // A list ffmpeg reads otherwise is ignored when cutting, which leaves ffmpeg the file's own decode
+  // times, each held back by the decode lag so none comes after its frame is shown (as ffmpeg holds
+  // them back), on a clock running ahead of mediabunny's by the edit mediabunny reads.
+  const alike = ffmpegReadsEditListAlike(mp4boxFile, videoTrackId, ts, info);
+  const keyframeSeekTimesSec = keyframes.map((i) =>
+    alike ? (info[i].dts - decodeOrigin) / ts : (info[i].dts - decodeLagTicks - offset) / ts,
+  );
 
   const unreadableFromSec = firstMisplacedFragmentFrame(mp4boxFile, info, samples);
 
@@ -221,6 +296,7 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
     // encoder writes one; for a file it trims, the load reads the frames to see where it does (see
     // lib/videoPackets).
     frameTimesSec: framesDecodedFrom(samples, { index: 0, open: false }),
+    rawShiftSec: alike ? null : offset / ts,
   };
 }
 

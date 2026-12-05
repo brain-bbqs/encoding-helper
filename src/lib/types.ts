@@ -85,7 +85,8 @@ export interface SampleAnalysis {
   /**
    * The times ffmpeg's seek finds those same keyframes by, in the same order: their decode times,
    * which on B-frame files without an edit list come a couple of frames before they are shown, and
-   * which a seek has to be past to start on the keyframe (see buildCutArgs).
+   * which a seek has to be past to start on the keyframe (see buildCutArgs). On a file cut with its
+   * edit list ignored (see rawShiftSec), those on the file's own clock less that shift.
    */
   keyframeSeekTimesSec: number[];
   /**
@@ -112,6 +113,14 @@ export interface SampleAnalysis {
    * Counted from the file's first frame where stretches are cut instead, which never use them.
    */
   frameTimesSec: number[];
+  /**
+   * Null for a file whose edit list ffmpeg reads as mediabunny does, or that has none. For one it
+   * reads otherwise (several edits, an edit at another rate, of no length or ending before the last
+   * frame, see ffmpegReadsEditListAlike), how many seconds ahead of its time here every frame is on
+   * the file's own clock: stretches are cut out of it with the list ignored, on that clock (see
+   * buildCutArgs).
+   */
+  rawShiftSec: number | null;
 }
 
 /**
@@ -377,6 +386,8 @@ export interface AppState {
   wholeDuration: number | null;
   /** See SampleAnalysis.frameTimesSec. */
   frameTimesSec: number[];
+  /** See SampleAnalysis.rawShiftSec. */
+  rawShiftSec: number | null;
   /** The id of the video track the tabs read (the first), which a trim maps (see buildTrimArgs). */
   videoTrackId: number | null;
   /** The id of the audio track ffmpeg copies when it picks one itself, or null for a file with no

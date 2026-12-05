@@ -228,7 +228,10 @@ export function buildFfmpegArgs(
 }
 
 /** What a cut reads of the loaded file's timeline (see SampleAnalysis); callers pass the state. */
-export type CutTimeline = Pick<AppState, "keyframeTimestampsSec" | "keyframeSeekTimesSec" | "decodeLagSec">;
+export type CutTimeline = Pick<
+  AppState,
+  "keyframeTimestampsSec" | "keyframeSeekTimesSec" | "decodeLagSec" | "rawShiftSec"
+>;
 
 /**
  * The stream copy that cuts `window` out of the source, `inName`, into `outName` ahead of its
@@ -237,9 +240,16 @@ export type CutTimeline = Pick<AppState, "keyframeTimestampsSec" | "keyframeSeek
  * mediabunny's, and ffmpeg's once it is told to seek by the file's own timestamps.
  * `keyframeSeekTimesSec` are the times ffmpeg's seek finds the same keyframes by; where it has none,
  * the keyframes' own. `decodeLagSec` is how much later than it is shown a frame can be decoded.
+ *
+ * A file whose edit list ffmpeg plays otherwise than mediabunny (`rawShiftSec` not null) is read with
+ * the list ignored, which leaves every frame at its own time, `rawShiftSec` ahead of mediabunny's,
+ * and the seek is moved onto that clock. The copy then holds the frames mediabunny shows: under the
+ * list, ffmpeg dropped or repeated frames between several edits, timed them by another rate, showed
+ * none of an edit of no length, stopped at an edit's end, or, in a fragmented file, moved them by
+ * another offset.
  */
 export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName: string, outName: string): string[] {
-  const { keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec } = timeline;
+  const { keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec, rawShiftSec } = timeline;
   // Where the seek lands: half way from the time ffmpeg's seek finds the stretch's keyframe by to the
   // time it finds the next one by, or to the stretch's end where that comes first. ffmpeg goes back
   // to the keyframe from a seek anywhere in its GOP, and the copy keeps every packet from there on,
@@ -257,6 +267,10 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
   const seek = i < 0 ? window.startSeconds : (seekTime(i) + Math.min(seekTime(i + 1), end)) / 2;
   return [
     "-y",
+    // For the whole input: the copied audio is read with its own list ignored too, and moves against
+    // the video by as much as its list's start differs from `rawShiftSec`. No one hears a stretch's
+    // audio, and it is as long as ever, which is all a sweep weighs it by.
+    ...(rawShiftSec == null ? [] : ["-ignore_editlist", "1"]),
     // The seek is to a time on the file's own clock, as the stretch's start is, rather than one
     // counted from the file's first timestamp: a video-only file whose edit list starts the video late
     // has its first timestamp there, and every cut of it landed that much later than asked.
@@ -265,7 +279,7 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
     // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
     // file and throw away everything before the stretch asked for.
     "-ss",
-    ffmpegSeconds(seek),
+    ffmpegSeconds(seek + (rawShiftSec ?? 0)),
     "-i",
     inName,
     // Counted from the seek. A stream copy stops at the first packet decoded at or after the end, and a
