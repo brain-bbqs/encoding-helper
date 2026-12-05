@@ -33,6 +33,7 @@ function initialAppState(): AppState {
     hasBFrames: false,
     keyframeTimestampsSec: [],
     keyframeSeekTimesSec: [],
+    decodeLagSec: 0,
     unreadableFromSec: null,
     wholeDuration: null,
     seekResults: null,

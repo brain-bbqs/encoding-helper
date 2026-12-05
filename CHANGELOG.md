@@ -1,10 +1,16 @@
 # Changelog
 
-## 1.5.31
+## 1.5.32
 
 #### 🐛 Bug Fix
 
 - In-browser encodes refuse AV1 up front, failures say why without breaking later encodes, and Side-by-Side plays the encode when the browser cannot decode the original ([#106](https://github.com/brain-bbqs/encoding-helper/pull/106))
+
+## 1.5.31
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples no longer show stray frames past their end or lose their last frame, and size estimates now count exactly the frames encoded ([#107](https://github.com/brain-bbqs/encoding-helper/pull/107))
 
 ## 1.5.30
 

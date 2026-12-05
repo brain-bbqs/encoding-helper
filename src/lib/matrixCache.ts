@@ -31,7 +31,9 @@ import type { SampleWindow } from "./types";
 /** What one finished square is worth remembering: everything its table cell is drawn from. */
 interface CachedMeasurement {
   bytes: number;
-  /** The output's measured playback length, which the projection is taken over. */
+  /** The seconds the square was measured over, which the projection is taken over: its stretches'
+   * own, or, for an entry an earlier build wrote, the length its encode's file came to (see
+   * compareTab's matrixCellWindows). */
   segmentSeconds: number | null;
   elapsedMs: number | null;
 }

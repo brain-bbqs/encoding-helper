@@ -1,7 +1,7 @@
 // ffmpeg.wasm is faked at the core alone: the real engine and pool run over a class that records
 // what it was asked, so what these cases pin down is what a run hands the cores, what the bar and
-// console show while it does, and how a Stop lands mid-run. mediabunny is stubbed too, since jsdom
-// has nothing to measure an encode's length with.
+// console show while it does, and how a Stop lands mid-run. mediabunny is stubbed too, giving every
+// encode's file a length of its own that no stretch is taken at (see encodeWindows).
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cutInputs } from "../fixtures/runInputs";
@@ -44,8 +44,8 @@ const core = vi.hoisted(() => ({
   leaky: false,
 }));
 
-/** The stubbed decoder's answer for an encode's length, and how many Inputs were let go of. */
-const mb = vi.hoisted(() => ({ duration: 1.9 as number | Error, disposed: 0 }));
+/** The stubbed decoder's answer for an encode's length, and how many files it was asked to open. */
+const mb = vi.hoisted(() => ({ duration: 1.9, opened: 0 }));
 
 const fetchFile = vi.hoisted(() => vi.fn());
 
@@ -60,12 +60,13 @@ vi.mock("@ffmpeg/ffmpeg", async () => {
 
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
+    constructor() {
+      mb.opened++;
+    }
     computeDuration(): Promise<number> {
-      return mb.duration instanceof Error ? Promise.reject(mb.duration) : Promise.resolve(mb.duration);
+      return Promise.resolve(mb.duration);
     }
-    dispose(): void {
-      mb.disposed++;
-    }
+    dispose(): void {}
   }
   return {
     ensureMediabunny: () => Promise.resolve({ Input: FakeInput, BlobSource: class {}, ALL_FORMATS: [] }),
@@ -122,7 +123,7 @@ beforeEach(() => {
   core.exec = null;
   core.leaky = false;
   mb.duration = 1.9;
-  mb.disposed = 0;
+  mb.opened = 0;
   fetchFile.mockResolvedValue(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]));
   sampledEncode.duration = 2;
   loadClip();
@@ -568,6 +569,18 @@ describe("prepareRun", () => {
     ]);
   });
 
+  // A file that decodes some frames after it shows them (negative composition offsets): the copy stops
+  // at the first packet decoded at or after its end, so each cut runs that much past its stretch.
+  it("runs each cut on past its stretch by the file's decode lag", async () => {
+    state.decodeLagSec = 0.1;
+    const ui = controls();
+    await prepareRun(run, WINDOWS, acquireWorkers(run, WINDOWS.length, ui), ui);
+    expect(core.execs.map((args) => args.slice(3, 9))).toEqual([
+      ["-ss", "1", "-i", "et_in.mp4", "-t", String(2 + 0.1 - 1)],
+      ["-ss", "7", "-i", "et_in.mp4", "-t", String(8 + 0.1 - 7)],
+    ]);
+  });
+
   // Keyframes a second apart under two-second stretches: a seek half way into the stretch would
   // land in the next GOP, which ffmpeg cuts from, a whole GOP after the stretch's start.
   it("seeks no further into a stretch than half way to the keyframe after its start", async () => {
@@ -666,10 +679,7 @@ describe("encodeWindows", () => {
 
     expect(result.blobs.map((b) => b.size)).toEqual([3, 3]);
     expect(result.bytes).toBe(6);
-    expect(result.measured).toEqual([
-      { startSeconds: 0, seconds: 1.9 },
-      { startSeconds: 6, seconds: 1.9 },
-    ]);
+    expect(result.measured).toEqual(WINDOWS);
     expect(progress).toEqual([0.5, 1]);
     expect(core.writes).toEqual(["snip0.mp4", "snip1.mp4"]);
     expect(afterInput(core.execs[0], 2)).toEqual(["-i", "snip0.mp4"]);
@@ -679,7 +689,6 @@ describe("encodeWindows", () => {
     // Only the output is tidied away; the cut stays for the next run.
     expect(core.deletes).toEqual(["et_out_0.mp4", "et_out_0.mp4"]);
     expect(ui.log.textContent).toContain("$ ffmpeg " + core.execs[0].join(" "));
-    expect(mb.disposed).toBe(2);
   });
 
   // ffmpeg reports an encode it gave up on by its exit code, not by rejecting; counted as a success,
@@ -759,6 +768,18 @@ describe("encodeWindows", () => {
     }
   });
 
+  // The cut holds frames shown after the stretch's end, and an encode at a constant rate filled the
+  // ones missing among them with repeats that the A/B window then played past the stretch.
+  it("stops each cut stretch's encode at the stretch's own length", async () => {
+    const ui = controls();
+    const windows = [
+      { startSeconds: 0, seconds: 2 },
+      { startSeconds: 6, seconds: 1.5 },
+    ];
+    await encodeWindows(run, cli, cutInputs(windows), acquireWorkers(run, 1, ui), ui, () => {});
+    expect(core.execs.map((args) => args.filter((_, i) => args[i - 1] === "-t"))).toEqual([["2"], ["1.5"]]);
+  });
+
   // Trimmed after -i so the cut is frame-accurate: the two sides of the A/B window need to show the
   // same content, not merely start close to it. The trim rebases the source's own timestamps, so the
   // chain does not move the video to zero itself.
@@ -778,6 +799,8 @@ describe("encodeWindows", () => {
     expect(afterInput(core.execs[1], 6)).toEqual(["-i", "et_in.mp4", "-ss", "6", "-t", "2"]);
     expect(core.writes).toEqual(["et_in.mp4"]);
     for (const args of core.execs) {
+      // The trim's own, and no second one from the cut stretches' encode.
+      expect(args.filter((a) => a === "-t")).toHaveLength(1);
       expect(args[args.indexOf("-vf") + 1]).toBe(
         "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
       );
@@ -839,7 +862,7 @@ describe("encodeWindows", () => {
     const ui = controls();
     const workers = acquireWorkers(run, WINDOWS.length, ui);
     expect(workers.map((w) => w.id)).toEqual([0, 1]);
-    // The first stretch's encode is held until the second has been encoded and measured, so the
+    // The first stretch's encode is held until the second has been encoded and read back, so the
     // second finishes first; each stretch's output has its own size, so the blobs can be told apart.
     const firstHeld = deferred<void>();
     core.exec = (args, handle) => {
@@ -849,7 +872,7 @@ describe("encodeWindows", () => {
     core.sizeOf = (args) => (args.includes("snip0.mp4") ? 5 : 7);
 
     const encoding = encodeWindows(run, cli, cutInputs(WINDOWS), workers, ui, () => {});
-    await vi.waitFor(() => expect(mb.disposed).toBe(1));
+    await vi.waitFor(() => expect(core.deletes).toContain("et_out_1.mp4"));
     firstHeld.resolve();
     const { blobs, measured } = await encoding;
 
@@ -863,17 +886,20 @@ describe("encodeWindows", () => {
     expect(lines).toContain("$ ffmpeg " + core.execs[0].join(" "));
   });
 
-  it("falls back to the requested length when the encode's own cannot be measured", async () => {
+  // Each encode stops at its stretch's length, cut or trimmed, so the stretch asked for is the one
+  // the size projection is taken over. The file's own length ran past it by the copied audio's last
+  // packet, about a frame, and the source side of the ratio then counted the frame after the stretch,
+  // on a file with a keyframe a second the largest frame there is.
+  it("takes each stretch at the seconds asked for, whatever its encode's file measures", async () => {
     const ui = controls();
-    mb.duration = new Error("undecodable");
-    let { measured } = await encodeWindows(run, cli, cutInputs(WINDOWS), acquireWorkers(run, 1, ui), ui, () => {});
-    expect(measured.map((w) => w.seconds)).toEqual([2, 2]);
-    // The Input is let go of either way: leaked by the hundred, the browser stops decoding at all.
-    expect(mb.disposed).toBe(2);
-
-    mb.duration = 0;
-    ({ measured } = await encodeWindows(run, cli, cutInputs(WINDOWS), acquireWorkers(run, 1, ui), ui, () => {}));
-    expect(measured.map((w) => w.seconds)).toEqual([2, 2]);
+    const windows = [
+      { startSeconds: 0, seconds: 2 },
+      { startSeconds: 6, seconds: 1.5 },
+    ];
+    mb.duration = 2.0201;
+    const { measured } = await encodeWindows(run, cli, cutInputs(windows), acquireWorkers(run, 1, ui), ui, () => {});
+    expect(measured).toEqual(windows);
+    expect(mb.opened).toBe(0);
   });
 
   it("refuses with nothing to encode", async () => {
