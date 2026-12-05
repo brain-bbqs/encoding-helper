@@ -231,16 +231,18 @@ function locateInReel(relT: number): { index: number; offset: number } {
  * would start inside the end margin, which is never drawn.
  *
  * Both panes are read at the frame's start rather than at the second itself. mediabunny hands back
- * the last frame starting at or before the time it is asked for, rounding a time onto a frame's start
- * only within ten ulps, and a second taken apart into a stretch and an offset (the slider scaled to
- * the reel, or the clock less the stretches before it) can come out further short of a start than
- * that: asked for as it was, the encoded side got the frame before, and the original, read at the
- * same offset from elsewhere in the source where the rounding came out the other way, could be a
- * frame ahead of it. A whole number of frames multiplied out comes within an ulp or two of the
- * timestamp the muxer wrote, which mediabunny does round onto it. The original is read at the same
- * start, plus the lead an encode takes its frames from after it (see samplingLeadSeconds), so that it
- * shows the source frame the encoded one was made from: from later in a frame of an encode at a lower
- * frame rate, it would show a source frame the encode dropped.
+ * the last frame starting at or before the time it is asked for. It finds the packet to decode up to
+ * by that time, rounded onto a frame's start only within ten ulps, and takes a frame starting up to
+ * 1e-10 s after the time only from among those decoded up to that packet, so a second taken apart
+ * into a stretch and an offset (the slider scaled to the reel, or the clock less the stretches before
+ * it) that comes out a hair short of a start can still miss the frame starting there: asked for as it
+ * was, the encoded side got the frame before, and the original, read at the same offset from
+ * elsewhere in the source where the rounding came out the other way, could be a frame ahead of it. A
+ * whole number of frames multiplied out comes within an ulp or two of the timestamp the muxer wrote,
+ * which mediabunny does round onto it. The original is read at the same start, plus the lead an
+ * encode takes its frames from after it (see samplingLeadSeconds), so that it shows the source frame
+ * the encoded one was made from: from later in a frame of an encode at a lower frame rate, it would
+ * show a source frame the encode dropped.
  */
 function frameInReel(relT: number): { index: number; offset: number; start: number; next: number } {
   const { index, offset } = locateInReel(relT);

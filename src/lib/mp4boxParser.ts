@@ -3,7 +3,7 @@
 // so it can jump past large mdat payloads it doesn't need to buffer rather than forcing us to read
 // them byte-for-byte.
 
-import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo } from "mp4box";
+import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo, type MP4BoxSample } from "mp4box";
 import type { ChunkedSource } from "./chunkedSource";
 import type { BoxNode, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
 
@@ -107,12 +107,17 @@ export function declaresConstantBitrate(declared: DeclaredBitrate | null): boole
  * B-frames are the usual reason a file has one: its first frame sits two frames into the media, and
  * the edit list starts the video there, so the frame mp4box times at two frames is shown at zero.
  *
- * mediabunny's reading of the list, rule for rule, because it is what the A/B window decodes the
- * source with, and what the file's duration and every frame drawn are timed by. ffmpeg, which cuts
- * and encodes the stretches, reads a list of one edit the same way. An entry of no length is passed
- * over; empty edits ahead of the first real one hold the video back by their length, which is in the
- * movie's ticks and is moved into the track's before it is taken off; only the first real edit
- * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all.
+ * mediabunny's reading of the list, rule for rule (that of 1.66.5, the version package.json pins),
+ * because it is what the A/B window decodes the source with, and what the file's duration and every
+ * frame drawn are timed by. ffmpeg, which cuts and encodes the stretches, reads a list of one edit the
+ * same way. Empty edits ahead of the first real one hold the video back by their length, which is in
+ * the movie's ticks and is moved into the track's before it is taken off; only the first real edit
+ * counts; and a list whose edit plays at any rate but 1 is ignored, empty edits and all. An entry of
+ * no length counts like any other: one with a media time is the edit (ffmpeg's `-movflags
+ * frag_keyframe+delay_moov` writes a list of just that), and an empty one holds the video back by
+ * nothing. mediabunny passed over such entries before 1.56.0; tests/unit/editListMirror.test.ts
+ * reads each kind of list through both this and mediabunny, so a version that changes the rule again
+ * fails there rather than moving the A/B pairing.
  */
 function editListTicks(
   mp4boxFile: ISOFile,
@@ -126,7 +131,6 @@ function editListTicks(
   if (!movieTimescale) return null;
   let emptyTicks = 0;
   for (const entry of entries) {
-    if (entry.segment_duration === 0) continue;
     if (entry.media_time === -1) {
       emptyTicks += entry.segment_duration;
       continue;
@@ -178,7 +182,46 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
   const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
 
-  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec };
+  const unreadableFromSec = firstMisplacedFragmentFrame(mp4boxFile, info, samples);
+
+  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec, unreadableFromSec };
+}
+
+/**
+ * When the earliest frame is shown that was read from a fragment but whose bytes are not wholly
+ * inside one of the file's mdat boxes, or null when there is none.
+ *
+ * ffmpeg's `-movflags frag_keyframe+global_sidx` writes such files: it puts its sidx boxes ahead of
+ * the fragments once they are written, and leaves the absolute offset each moof gives its data where
+ * the data was before that, short of it. Past the first fragment every frame is then the wrong bytes:
+ * ffmpeg decodes none of them, and mediabunny (from 1.66, which reads on into the fragments after a
+ * moov holding frames of its own) hands them over as frames no browser decodes. Only each fragment's
+ * first frame starts outside its mdat, the rest being wrong bytes inside it, so the earliest of those
+ * caught is where the file stops being readable. The moov's own table is left alone: every mediabunny
+ * reads it alike, so it holds nothing the upgrade that began reading fragments could newly get wrong.
+ */
+function firstMisplacedFragmentFrame(mp4boxFile: ISOFile, info: MP4BoxSample[], samples: SampleInfo[]): number | null {
+  if (!info.some((s) => s.moof_number != null)) return null;
+  // In file order, which the search below needs: mp4box lists the boxes as it reads them, and
+  // parseWithMp4Box only ever feeds it further into the file.
+  const payloads = mp4boxFile.boxes.flatMap(({ type, start, size, hdr_size }) =>
+    type === "mdat" && start != null ? [{ from: start + (hdr_size ?? 8), to: size ? start + size : Infinity }] : [],
+  );
+  let earliest: number | null = null;
+  info.forEach((s, i) => {
+    if (s.moof_number == null) return;
+    // The last payload starting at or before the frame's first byte is the only one that can hold it.
+    let lo = 0;
+    let hi = payloads.length - 1;
+    while (lo <= hi) {
+      const mid = (lo + hi) >> 1;
+      if (payloads[mid].from <= s.offset) lo = mid + 1;
+      else hi = mid - 1;
+    }
+    if (hi >= 0 && s.offset + s.size <= payloads[hi].to) return;
+    if (earliest == null || samples[i].ctsSec < earliest) earliest = samples[i].ctsSec;
+  });
+  return earliest;
 }
 
 // Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).

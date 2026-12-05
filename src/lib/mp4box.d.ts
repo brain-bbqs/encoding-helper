@@ -7,6 +7,10 @@ declare module "mp4box" {
     cts: number;
     dts: number;
     is_sync: boolean;
+    /** Where in the file the sample's bytes start. */
+    offset: number;
+    /** Which moof the sample was read from, on samples read from a fragment; absent otherwise. */
+    moof_number?: number;
   }
 
   export interface MP4BoxTrackInfo {
@@ -22,7 +26,10 @@ declare module "mp4box" {
   export interface MP4BoxBox {
     type?: string;
     start?: number;
+    /** 0 for a box that runs to the end of the file, which only an mdat may. */
     size?: number;
+    /** The header's length: 8 bytes, or 16 for a box whose size needs 64 bits. */
+    hdr_size?: number;
     boxes?: MP4BoxBox[];
   }
 

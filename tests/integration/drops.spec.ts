@@ -2,8 +2,8 @@
 // takes, so the browser's default actions run: dropped text landing in a box, which jsdom does not
 // have. The unit tests in tests/unit/fileLoading.test.ts cover which drags the page cancels.
 
-import { expect, test, type Page } from "@playwright/test";
-import { buildFixtureVideo } from "../fixtures/demoVideo";
+import { expect, test, type Locator, type Page } from "@playwright/test";
+import { buildFixtureVideo, buildFragmentedFixtureVideo } from "../fixtures/demoVideo";
 import { gotoDemos, loadDemo, REFERENCE_FILE_NAME } from "./demoArchive";
 
 /** What CDP's Input.dispatchDragEvent carries: the drag's data and the operations its source allows. */
@@ -17,8 +17,8 @@ const COPY = 1;
 const LINK = 2;
 const MOVE = 16;
 
-function fileDrag(): DragData {
-  return { items: [], files: [buildFixtureVideo()], dragOperationsMask: COPY };
+function fileDrag(file = buildFixtureVideo()): DragData {
+  return { items: [], files: [file], dragOperationsMask: COPY };
 }
 
 /** A link as it comes from another tab's address bar or page. */
@@ -72,12 +72,65 @@ async function settledNewPages(page: Page, opened: Page[]): Promise<string[]> {
   return opened.map((p) => p.url());
 }
 
+/** Drops `file` on the drop zone of a fresh page and waits for it to load. */
+async function dropFile(page: Page, file: string): Promise<void> {
+  await page.goto("/");
+  await dropOn(page, "#dropZone .drop-full > div:first-child", fileDrag(file));
+  await expect(page.locator("#app")).toBeVisible();
+}
+
+/** The Duration the Inspect tab's overview states. */
+function overviewDuration(page: Page) {
+  const overview = page
+    .locator("#panel-inspect .section")
+    .filter({ has: page.locator("h2", { hasText: "Video Container Overview" }) });
+  return overview
+    .locator(".item")
+    .filter({ has: page.locator('label:text-is("Duration")') })
+    .locator(".val");
+}
+
+/** The Reencode tab's sample picker, once the tab is open. */
+async function samplePicker(page: Page): Promise<Locator> {
+  await page.locator('.tab[data-tab="encode"]').click();
+  return page.locator("#panel-encode .sample-band");
+}
+
 test.describe("dropping onto the page", () => {
   test("loads a file dropped on the drop zone", async ({ page }) => {
     await page.goto("/");
     await dropOn(page, "#dropZone .drop-full > div:first-child", fileDrag());
     await expect(page.locator("#app")).toBeVisible();
     await expect(page.locator("#miniName")).toHaveText("demo-reference.mp4");
+  });
+
+  // ffmpeg's `-movflags frag_keyframe` keeps the first fragment's samples in the moov and writes the
+  // rest as fragments after it. mediabunny before 1.66 read no further than the moov, so this 30 s
+  // file loaded as its first 3 s: a Duration of 3.067 s and a picker with 0.1 s to move across.
+  test("loads all of a fragmented file that keeps its first fragment in the moov", async ({ page }) => {
+    await dropFile(page, buildFragmentedFixtureVideo());
+    await expect(overviewDuration(page)).toHaveText("30.067 s");
+    // The picker runs from 0 to where its 3 s window still fits.
+    await expect(await samplePicker(page)).toHaveAttribute("aria-valuemax", "27.1");
+  });
+
+  // With global_sidx as well, every fragment after the first points at the wrong bytes. mediabunny
+  // 1.66 reads them as frames all the same, which neither the browser nor ffmpeg decodes, so the file
+  // reads as the 3 s before them, as it did when mediabunny read none of its fragments.
+  test("reads a fragmented file whose fragments point at the wrong bytes as the part before them", async ({ page }) => {
+    await dropFile(page, buildFragmentedFixtureVideo("frag_keyframe+global_sidx"));
+    await expect(overviewDuration(page)).toHaveText("3.067 s readable");
+    await expect(await samplePicker(page)).toHaveAttribute("aria-valuemax", "0.1");
+  });
+
+  // With empty_moov as well, the first fragment is a moof like the rest and points at the wrong bytes
+  // too, so not one frame decodes: read as the part before them, the file would last no time at all.
+  test("refuses a fragmented file none of whose fragments point at their bytes, saying why", async ({ page }) => {
+    await page.goto("/");
+    const file = buildFragmentedFixtureVideo("frag_keyframe+empty_moov+global_sidx");
+    await dropOn(page, "#dropZone .drop-full > div:first-child", fileDrag(file));
+    await expect(page.locator("#errorMsg")).toHaveText(/^No frame of this file can be read: every fragment points/);
+    await expect(page.locator("#app")).toBeHidden();
   });
 
   test("puts a link dropped on the URL box into the box", async ({ page }) => {

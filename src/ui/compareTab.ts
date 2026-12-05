@@ -399,7 +399,7 @@ async function sweepWindows(run: EncoderRun): Promise<SampleWindow[]> {
   // run's stretches are worth taking up instead.
   const remembered =
     fresh !== sampledEncode.sampled && checksum
-      ? await matrixCache.recallWindows(checksum, sampledEncode.duration, sampledEncode.segments)
+      ? await matrixCache.recallWindows(checksum, sampledEncode.duration, sampledEncode.segments, state.duration ?? 0)
       : null;
   throwIfAbandoned(run);
   // Snapped again: a build before this one timed keyframes off the sample table without the file's
