@@ -202,11 +202,11 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
  */
 function firstMisplacedFragmentFrame(mp4boxFile: ISOFile, info: MP4BoxSample[], samples: SampleInfo[]): number | null {
   if (!info.some((s) => s.moof_number != null)) return null;
-  const payloads = mp4boxFile.boxes
-    .flatMap(({ type, start, size, hdr_size }) =>
-      type === "mdat" && start != null ? [{ from: start + (hdr_size ?? 8), to: size ? start + size : Infinity }] : [],
-    )
-    .sort((a, b) => a.from - b.from);
+  // In file order, which the search below needs: mp4box lists the boxes as it reads them, and
+  // parseWithMp4Box only ever feeds it further into the file.
+  const payloads = mp4boxFile.boxes.flatMap(({ type, start, size, hdr_size }) =>
+    type === "mdat" && start != null ? [{ from: start + (hdr_size ?? 8), to: size ? start + size : Infinity }] : [],
+  );
   let earliest: number | null = null;
   info.forEach((s, i) => {
     if (s.moof_number == null) return;

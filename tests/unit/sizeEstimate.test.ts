@@ -357,8 +357,10 @@ describe("windowsFitFile", () => {
 
   it("takes stretches the file still has room for, as many and as long as asked", () => {
     expect(windowsFitFile(two, 25, 5, 2)).toBe(true);
-    // Ending on the file's last second is inside it.
+    // Ending on the file's last second is inside it, and so is ending less than a millisecond past
+    // it, the tolerance a stretch's length is held to as well.
     expect(windowsFitFile(two, 17.5, 5, 2)).toBe(true);
+    expect(windowsFitFile(two, 17.4995, 5, 2)).toBe(true);
   });
 
   // pickSampleWindows fits fewer, shorter stretches into a file too short for what was asked, so
