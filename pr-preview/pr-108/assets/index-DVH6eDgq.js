@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{n as t,r as n,t as r}f
 
 #### 🐛 Bug Fix
 
-- Fragmented MP4s that keep their first fragment in the moov (ffmpeg's frag_keyframe) now load and sample in full instead of as their first few seconds ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Fragmented MP4s that keep their first fragment in the moov (ffmpeg's frag_keyframe) now load and sample in full instead of as their first few seconds ([#108](https://github.com/brain-bbqs/encoding-helper/pull/108))
 
 ## 1.5.29
 
