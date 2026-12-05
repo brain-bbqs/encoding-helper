@@ -91,6 +91,11 @@ export function samplePicker(): SamplePicker | null {
       previewNote.textContent = "No decoded frame to show for this file.";
       return;
     }
+    // Known since the file loaded (see AppState.originalUndecodable), so no frame is asked for.
+    if (state.originalUndecodable) {
+      previewNote.textContent = `No preview to scan: ${state.originalUndecodable}.`;
+      return;
+    }
     void (async () => {
       try {
         const mb = await ensureMediabunny();

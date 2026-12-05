@@ -18,6 +18,7 @@ function initialAppState(): AppState {
     file: null,
     input: null,
     videoTrack: null,
+    originalUndecodable: null,
     format: null,
     mimeType: null,
     duration: null,

@@ -151,10 +151,21 @@ async function runSeekingTest(
   // The slot is only ever this test's while the tabs are up (a load clears it as it starts), and a
   // failure left standing would sit over this run's results as if they had failed too.
   if (errorSlot) errorSlot.style.display = "none";
+  const showFailure = (reason: string): void => {
+    if (!errorSlot) return;
+    errorSlot.textContent = "Seeking test failed: " + reason;
+    errorSlot.style.display = "block";
+  };
   try {
     const mb = await ensureMediabunny();
     if (!current()) return;
     if (!state.videoTrack) throw new Error("No video track loaded");
+    // Known since the file loaded (see AppState.originalUndecodable): every decode would fail. The
+    // page already explains it, so it is said without being logged as an unexpected failure.
+    if (state.originalUndecodable) {
+      showFailure(state.originalUndecodable);
+      return;
+    }
     const sink = new mb.CanvasSink(state.videoTrack, { poolSize: 2 });
     const duration = state.duration ?? 0;
     const results: SeekResult[] = [];
@@ -175,10 +186,7 @@ async function runSeekingTest(
   } catch (err) {
     if (!current()) return;
     console.error("[encoding-helper] seeking test failed:", err);
-    if (errorSlot) {
-      errorSlot.textContent = "Seeking test failed: " + errorMessage(err);
-      errorSlot.style.display = "block";
-    }
+    showFailure(errorMessage(err));
   } finally {
     if (current()) {
       btn.disabled = false;

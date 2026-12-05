@@ -110,11 +110,12 @@ export interface FfmpegWorker {
    * loading or already writing. */
   ensureInput(name: string, data: Uint8Array): Promise<void>;
   has(name: string): boolean;
-  /** Runs `args` and reads the output back, leaving none of it in this core's filesystem. Fails,
-   * reading none of it back, when ffmpeg exits non-zero. */
+  /** Runs `args` and reads the output back, leaving none of it in this core's filesystem. When ffmpeg
+   * exits non-zero it fails with ffmpeg's own reason, reading none of it back, and the core is
+   * replaced (see execToEnd in createFfmpegWorker). */
   run(args: string[], outputName: string): Promise<FfmpegRunResult>;
-  /** Runs `args` and leaves the output in this core's filesystem for a later run to read. Fails,
-   * keeping none of the output, when ffmpeg exits non-zero. */
+  /** Runs `args` and leaves the output in this core's filesystem for a later run to read. When ffmpeg
+   * exits non-zero it fails as `run` does, the core replaced with everything it held. */
   runToFile(args: string[], outputName: string): Promise<void>;
   readFile(name: string): Promise<Uint8Array<ArrayBuffer>>;
   /** Removes `name` from this core's filesystem. Resolves whatever the core makes of it, a reset
@@ -136,6 +137,11 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
    * starts with an empty filesystem, whatever the one before it held.
    */
   const files = new Set<string>();
+  /** The first line the exec in flight has logged that says why a run would fail (see execToEnd and
+   * exitReasonOf), cleared as each exec starts. Only the first is kept: later lines are mostly what
+   * followed from it ("Error marking filters as finished"), and one line is all a message needs.
+   * ffmpeg only logs while it runs, so every line read here is the exec's own. */
+  let execReason: string | null = null;
 
   /** The load in flight, shared by every caller while it lasts. */
   let loading: Promise<FFmpeg> | null = null;
@@ -158,6 +164,7 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
     if (loading) return loading;
     const ffmpeg = new FFmpeg();
     ffmpeg.on("log", ({ message }) => {
+      if (execReason == null) execReason = exitReasonOf(message);
       if (!CORE_EXIT_NOISE.test(message.trim())) onLog?.(message);
     });
     ffmpeg.on("progress", ({ progress }) => onProgress?.(progress));
@@ -223,16 +230,26 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
   };
 
   /**
-   * Runs `args`, failing unless ffmpeg exits 0. ffmpeg refusing a command, or giving up on one
-   * part-way, exits non-zero rather than rejecting, and can leave part of an output behind: kept,
-   * it would be saved or measured as the encode, or skipped by later runs as already written. So
-   * that part is deleted and the run fails; the core itself is sound, so it stays.
+   * Runs `args`, failing unless ffmpeg exits 0, with the first line ffmpeg logged that says why
+   * (see describeFfmpegExit). ffmpeg refusing a command, or giving up on one part-way, exits non-zero
+   * rather than rejecting, and can leave part of an output behind: kept, it would be saved or
+   * measured as the encode, or skipped by later runs as already written.
+   *
+   * The core goes too, with that output and everything else it held. FFmpeg's own globals outlive an
+   * exec in @ffmpeg/core, whose reset between runs sets only the exit code and the timeout: after a
+   * run whose decodes failed (an AV1 file, which this core cannot decode), a cut and an encode of an
+   * H.264 file on the same core wrote all of their output and still exited 69, as if most of their
+   * frames had failed to decode, and went on doing so after another file was loaded. A core built
+   * afresh holds none of that, and the runs that use one write their inputs into it again (see
+   * ensureInput).
    */
-  const execToEnd = async (ffmpeg: FFmpeg, args: string[], outputName: string): Promise<void> => {
+  const execToEnd = async (ffmpeg: FFmpeg, args: string[]): Promise<void> => {
+    execReason = null;
     const code = await guarded(() => ffmpeg.exec(args));
     if (code !== 0) {
-      await deleteFile(outputName);
-      throw new Error(`ffmpeg exited with code ${code}`);
+      const reason = execReason;
+      reset();
+      throw new Error(describeFfmpegExit(code, reason));
     }
   };
 
@@ -270,14 +287,14 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
     },
     async run(args, outputName) {
       const ffmpeg = await ensureLoaded();
-      await execToEnd(ffmpeg, args, outputName);
+      await execToEnd(ffmpeg, args);
       const data = await guarded(() => readCopy(ffmpeg, outputName));
       // Only on the way out of a healthy run: a dead instance has no filesystem left to tidy.
       await deleteFile(outputName);
       return { data };
     },
     async runToFile(args, outputName) {
-      await execToEnd(await ensureLoaded(), args, outputName);
+      await execToEnd(await ensureLoaded(), args);
       files.add(outputName);
     },
     async readFile(name) {
@@ -320,6 +337,43 @@ export async function runFfmpegEncode(
   } finally {
     await defaultFfmpegWorker.deleteFile(inputName);
   }
+}
+
+/** What a line of ffmpeg's log has to say for it to be a reason a run failed. */
+const FAILURE_WORDS =
+  /error|fail|invalid|not found|not supported|not implemented|unsupported|cannot|could not|no such|doesn't|unable/i;
+
+/** The lines that end a failed run whatever failed it, so they say nothing about why. The second ends
+ * every run (see CORE_EXIT_NOISE). */
+const NO_REASON = /^Conversion failed!?$|^Aborted\(\)$/;
+
+/**
+ * Why a run failed, if this line of ffmpeg's log says: the line, without the "[decoder @ 0x…]"
+ * prefix that names the part of ffmpeg speaking or the full stop it ends on, and without the "Last
+ * message repeated" tallies ffmpeg runs on after a line it repeated. Null for a line that names no
+ * failure, such as a status line or the "Conversion failed!" that ends every failed run.
+ *
+ * Measured on the in-browser core: an AV1 encode's first such line is the decoder saying the
+ * platform has no hardware acceleration for AV1, and a cut of a codec the core has no parser for
+ * gives "Could not find codec parameters for stream 0 (…): unknown codec". The last such line is
+ * what followed from the first ("Error marking filters as finished"), which says nothing a reader
+ * can act on.
+ */
+export function exitReasonOf(line: string): string | null {
+  const text = line.replace(/(\s*Last message repeated \d+ times)+/g, "").trim();
+  if (!text || NO_REASON.test(text) || !FAILURE_WORDS.test(text)) return null;
+  return text.replace(/^\[[^\]]*@ 0x[0-9a-f]+\]\s*/i, "").replace(/\.+$/, "");
+}
+
+/**
+ * The message a run ffmpeg exited `code` from fails with: the code and `reason`, the first line of
+ * its log that said why (see exitReasonOf). An exit of 69 with no such line is ffmpeg's own limit on
+ * frames that failed to decode, more than two thirds of them, which it says no more about.
+ */
+export function describeFfmpegExit(code: number, reason: string | null): string {
+  if (reason) return `ffmpeg exited with code ${code}: ${reason}`;
+  if (code === 69) return "ffmpeg exited with code 69: more than two thirds of the frames it decoded had errors";
+  return `ffmpeg exited with code ${code}`;
 }
 
 /** What either crash message ends with: the command is not to blame, and the core was replaced. */

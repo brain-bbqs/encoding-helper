@@ -509,6 +509,98 @@ type Metadata = ReturnType<typeof metadata>;
 
 const PARSED: ParseResult = { mp4boxFile: {}, info: { videoTracks: [{ id: 1, timescale: 600 }] } };
 
+// Asked once, as the file loads: the A/B window, the sample picker's preview and the seeking test
+// each read the answer rather than finding out by failing to decode.
+describe("whether this browser decodes the video", () => {
+  /** The metadata of a file whose video track answers canDecode with `canDecode`, and whose codec is
+   * `codec`, described as the codec knowledge base would (`family`, or nothing it knows). */
+  function metadataOf(canDecode: unknown, codec = "hevc", family: string | null = "H.265 / HEVC") {
+    const base = metadata();
+    return metadata({
+      videoTrack: { id: 1, canDecode },
+      tracks: [{ ...base.tracks[0], codec, codecInfo: family ? { family } : null }],
+    });
+  }
+
+  it("notes a video it does not decode, naming the codec", async () => {
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(async () => false));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBe("this browser cannot decode H.265 / HEVC");
+    expect(onLoaded).toHaveBeenCalledOnce();
+  });
+
+  it("says so without a name for a codec it knows nothing of", async () => {
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(async () => false, "unknown", null));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBe("this browser cannot decode this video's codec");
+  });
+
+  it("notes nothing for a video it decodes", async () => {
+    const canDecode = vi.fn(async () => true);
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(canDecode));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(canDecode).toHaveBeenCalledOnce();
+    expect(state.originalUndecodable).toBeNull();
+  });
+
+  // A check that cannot answer is no reason to hide the original: the panes then fail as they did
+  // before there was a check, and say why where they do.
+  it.each([
+    ["has no such method", undefined],
+    [
+      "throws as it is called",
+      () => {
+        throw new TypeError("not a decoder");
+      },
+    ],
+    ["rejects", () => Promise.reject(new Error("no decoder config"))],
+  ])("counts the video as decodable when the check %s", async (_case, canDecode) => {
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(canDecode));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBeNull();
+    expect(state.source!.name).toBe("clip.mp4");
+    expect(onLoaded).toHaveBeenCalledOnce();
+  });
+
+  it("notes nothing for a file without a video track mediabunny can read", async () => {
+    loadMediabunnyMetadata.mockResolvedValue(metadata({ videoTrack: null }));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBeNull();
+  });
+
+  it("forgets the note with the file, at Reset and at the next load", async () => {
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(async () => false));
+    const loader = initFileLoadingUi(els, { onLoaded });
+    await loader.loadFile(videoFile("a.mp4"));
+    els.resetBtn.click();
+    expect(state.originalUndecodable).toBeNull();
+
+    await loader.loadFile(videoFile("a.mp4"));
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(async () => true));
+    await loader.loadFile(videoFile("b.mp4"));
+    expect(state.source!.name).toBe("b.mp4");
+    expect(state.originalUndecodable).toBeNull();
+  });
+
+  it("writes nothing for a load Reset cut short while the check was out", async () => {
+    const answer = deferred<boolean>();
+    loadMediabunnyMetadata.mockResolvedValue(metadataOf(() => answer.promise));
+    const loader = initFileLoadingUi(els, { onLoaded });
+    const pending = loader.loadFile(videoFile());
+    await vi.waitFor(() => expect(loadMediabunnyMetadata).toHaveBeenCalledOnce());
+    await flush();
+
+    els.resetBtn.click();
+    answer.resolve(false);
+    await pending;
+
+    expect(state.originalUndecodable).toBeNull();
+    expect(state.source).toBeNull();
+    expect(onLoaded).not.toHaveBeenCalled();
+    expect(disposedInputs).toEqual([loadMediabunnyMetadata.mock.calls[0][0]]);
+  });
+});
+
 describe("when loads overlap or are cut short", () => {
   it("keeps the later file when the earlier load finishes after it", async () => {
     const first = deferred<Metadata>();

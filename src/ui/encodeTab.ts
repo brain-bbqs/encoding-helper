@@ -34,6 +34,7 @@ import {
   endRunUi,
   onRunPress,
   prepareRun,
+  refuseUndecodableSource,
   reportRunFailure,
   runControls,
   startRunUi,
@@ -251,6 +252,8 @@ function sampleRunSection(vt: TrackInfo): HTMLElement {
   const picker = samplePicker();
   if (picker) sec.append(picker.el);
   const { nodes, ui } = runControls(() => "Run Comparison");
+  // Said before anything is pressed, as on the Compare Quality tab.
+  refuseUndecodableSource(ui.note);
   sec.append(...nodes);
 
   // The comparison lands inside this card rather than in one of its own: it is what the run above
@@ -271,6 +274,7 @@ async function runSample(windows: SampleWindow[], vt: TrackInfo, ui: RunUi, resu
     ui.note.textContent = "No video loaded to encode.";
     return;
   }
+  if (refuseUndecodableSource(ui.note)) return;
   // One encoder, one pool: whatever run already has them is the one that was asked for first.
   const run = claimEncoder("Reencode with FFmpeg", true, ui.note);
   if (!run) return;

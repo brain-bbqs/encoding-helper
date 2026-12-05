@@ -10,6 +10,7 @@
 import { errorMessage } from "@brain-bbqs/utils";
 import { fetchFile } from "@ffmpeg/util";
 import { buildCutArgs, buildFfmpegArgs } from "../lib/cliCommand";
+import { coreDecodeRefusal } from "../lib/coreCodecs";
 import { button, h } from "@brain-bbqs/ui";
 import { RunStopped, stopEncoderRun, throwIfStopped, type EncoderRun } from "../lib/encoderRun";
 import { parseFfmpegTimeSeconds, type FfmpegWorker } from "../lib/ffmpegEngine";
@@ -17,7 +18,7 @@ import { drainWithPool, ffmpegPool, poolSizeFor } from "../lib/ffmpegPool";
 import { firstKeyframeFromZero, snapToKeyframe } from "../lib/mp4boxParser";
 import { extOf } from "../lib/save";
 import { windowsForRun } from "../lib/sizeEstimate";
-import { currentVideoInfo, sampledEncode, state } from "../lib/state";
+import { currentVideoInfo, sampledEncode, state, videoTrackInfo } from "../lib/state";
 import type { CliState, SampleWindow } from "../lib/types";
 import {
   clampToField,
@@ -28,6 +29,18 @@ import {
   progressBar,
   resetProgressFill,
 } from "./formControls";
+
+/**
+ * Says in `note` why the loaded video cannot be encoded in the browser at all (see
+ * coreDecodeRefusal), and whether it did. Each way into an encode asks before it takes the encoder,
+ * so a refused one loads no core and reads none of the file; the tabs ask as they are drawn too, so
+ * the reason is there before anything is pressed.
+ */
+export function refuseUndecodableSource(note: HTMLElement): boolean {
+  const refusal = coreDecodeRefusal(videoTrackInfo());
+  if (refusal) note.textContent = refusal;
+  return refusal != null;
+}
 
 /** The controls a run drives: its buttons, its bar, the line under it and its console. */
 export interface RunUi {
@@ -251,10 +264,10 @@ async function ensureSnippets(
   const source = await sourceForWindows(names, cutter);
   if (source) await cutSnippets(run, windows, names, source, cutter, ui);
   // Read out of the core and kept for the run. Every core encodes from its own filesystem, so each
-  // needs the cuts anyway; holding them here as well is what lets a core that crashed (and so
-  // came back with an empty filesystem) be handed them again instead of failing every square it
-  // is given afterwards. They are a few hundred KB apiece, which is the whole reason a pool is
-  // affordable: a copy of the video per core would not be.
+  // needs the cuts anyway; holding them here as well is what lets a core that was replaced (after a
+  // crash, or a run ffmpeg exited non-zero from, so with an empty filesystem) be handed them again
+  // instead of failing every square it is given afterwards. They are a few hundred KB apiece, which
+  // is the whole reason a pool is affordable: a copy of the video per core would not be.
   //
   // Checked before each read: the source's delete that ends the cuts resolves even when a stop has
   // closed the core meanwhile, so the first read is where a stop landing then is caught, and a stop
@@ -290,8 +303,9 @@ async function cutSnippets(
       await cutter.runToFile(args, name);
     }
   } finally {
-    // A refused cut throws past the loop on a core that stays up. Its name says only what type of
-    // file it is, so a source left behind would be cut in place of the next file of that type.
+    // Its name says only what type of file it is, so a source left behind would be cut in place of
+    // the next file of that type. A cut ffmpeg refused has already replaced the core, filesystem and
+    // all (see execToEnd in ffmpegEngine), which leaves this nothing to delete.
     await cutter.deleteFile(inputName);
   }
 }
@@ -320,10 +334,11 @@ async function encodeSegment(
 ): Promise<Blob> {
   const info = currentVideoInfo();
   if (!info) throw new Error("No video track loaded");
-  // A core that ran out of memory part-way through a sweep was thrown away and comes back empty,
-  // so what it reads is checked here rather than once before the run: without this, one square
-  // crashing a core failed every later square that core was handed, for a missing input rather
-  // than for anything wrong with the settings. A core that still holds the file does nothing.
+  // A core that crashed part-way through a sweep, or ran a square ffmpeg exited non-zero from, was
+  // replaced and comes back empty, so what it reads is checked here rather than once before the run:
+  // without this, one square failing on a core failed every later square that core was handed, for
+  // a missing input rather than for anything wrong with the settings. A core that still holds the
+  // file does nothing.
   // Stopping the run meanwhile fails the write, or the load before it, as it fails the encode.
   await worker.ensureInput(input.name, input.data);
   // Named per core: two of them writing "et_out.mp4" would be one filesystem each, but the name is

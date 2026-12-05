@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cutInputs } from "../fixtures/runInputs";
-import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy, RunStopped } from "../../src/lib/encoderRun";
 import type { FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
@@ -641,6 +641,32 @@ describe("running the command on a sample", () => {
     await vi.waitFor(() => expect(run.loadEncodedIntoAB).toHaveBeenCalledTimes(2));
     expect(run.prepareRun).toHaveBeenCalledTimes(2);
     expect(ui.note.textContent).toBe("");
+  });
+
+  // The in-browser core cannot decode AV1, so the run is refused before a core is loaded, and the
+  // note says so from the moment the tab is drawn.
+  it("refuses an AV1 file before anything is loaded, and says so from the start", async () => {
+    loadClip();
+    state.tracks = [AV1_TRACK];
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    renderEncodeTab(panel);
+    const ui = sampleRun(panel);
+    expect(ui.note.textContent).toBe(AV1_REFUSAL);
+    ui.note.textContent = "";
+
+    ui.runButton.click();
+    await flush();
+
+    expect(ui.note.textContent).toBe(AV1_REFUSAL);
+    expect(run.worker.load).not.toHaveBeenCalled();
+    expect(run.prepareRun).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+    expect(ui.runButton.disabled).toBe(false);
+  });
+
+  it("leaves the note empty for a file the core can decode", () => {
+    expect(sampleRun(renderTab()).note.textContent).toBe("");
   });
 
   // Without a length there is no track to pick a stretch on, so there is nothing to encode.

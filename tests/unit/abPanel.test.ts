@@ -814,6 +814,89 @@ describe("the panes", () => {
   });
 });
 
+// The encode is H.264, which the browser decodes, so the window still plays it when the original's
+// codec is one this browser cannot decode (HEVC on most browsers but Safari): the original pane says
+// why it is empty instead, and the frames under it are not asked for, since each request would fail.
+describe("an original this browser cannot decode", () => {
+  const REASON = "this browser cannot decode H.265 / HEVC";
+
+  /** What the panes drew, through the stubbed 2D context (jsdom has none). */
+  let drawImage: ReturnType<typeof stubCanvasContext>["drawImage"];
+
+  beforeEach(() => {
+    state.originalUndecodable = REASON;
+    frameAt = async (_seconds, track) => {
+      if (track === state.videoTrack) throw new Error("This video track cannot be decoded by this browser.");
+      return frameOf(320, 240);
+    };
+    ({ drawImage } = stubCanvasContext());
+  });
+
+  /** The note in a pane, or null. */
+  function paneNote(pane: Element): string | null {
+    return pane.querySelector(".pane-undecodable")?.textContent ?? null;
+  }
+
+  it("says so in the Original pane, and draws the encode beside it", async () => {
+    const host = hostSection();
+    await loadSampled(host, 2);
+    await flush();
+
+    const [original, encoded] = host.querySelectorAll(".compare-pane");
+    expect(paneNote(original)).toBe(`No original to show: ${REASON}.`);
+    expect(paneNote(encoded)).toBeNull();
+    expect(requestedSeconds()).toEqual({ original: [], encoded: [0] });
+    expect(drawImage).toHaveBeenCalledTimes(1);
+    expect(host.querySelector<HTMLElement>(".error-msg")!.style.display).toBe("none");
+  });
+
+  it("draws the encode where the slider and the segment buttons put the playhead", async () => {
+    const host = hostSection();
+    await loadSampled(host, 2);
+    frameRequests.length = 0;
+
+    scrubTo(host, 750);
+    segmentButtons(host)[0].click();
+    await flush();
+
+    expect(requestedSeconds()).toEqual({ original: [], encoded: [0.5, 0] });
+    expect(host.querySelector<HTMLElement>(".error-msg")!.style.display).toBe("none");
+  });
+
+  it("plays the encode", async () => {
+    vi.useFakeTimers();
+    const host = hostSection();
+    await load(host);
+    frameRequests.length = 0;
+
+    const play = playButton(host);
+    play.click();
+    await vi.advanceTimersByTimeAsync(100);
+
+    expect(play.textContent).toBe("Pause");
+    expect(requestedSeconds().original).toEqual([]);
+    expect(requestedSeconds().encoded.length).toBeGreaterThanOrEqual(3);
+    expect(host.querySelector<HTMLElement>(".error-msg")!.style.display).toBe("none");
+  });
+
+  // Full Analysis reports a comparison by the original's sink being there, which it still is.
+  it("keeps the comparison for Full Analysis to report", async () => {
+    const host = hostSection();
+    await load(host);
+    expect(sampledEncode.originalSink).not.toBeNull();
+    expect(sampledEncode.abSegments).toHaveLength(1);
+  });
+
+  it("puts no note in either pane for an original the browser decodes", async () => {
+    state.originalUndecodable = null;
+    frameAt = async () => frameOf(320, 240);
+    const host = hostSection();
+    await load(host);
+    expect(host.querySelector(".pane-undecodable")).toBeNull();
+    expect(requestedSeconds().original).toEqual([LEAD]);
+  });
+});
+
 describe("a downscaled encode", () => {
   const DOWNSCALED: EncodeSettings = { ...SETTINGS, scale: 0.5 };
 
