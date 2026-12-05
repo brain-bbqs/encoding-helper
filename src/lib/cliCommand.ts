@@ -2,6 +2,7 @@
 // ffmpeg.wasm.
 
 import { FALLBACK_FPS } from "./format";
+import { indexAtOrBefore } from "./mp4boxParser";
 import type { AppState, CliState, MatrixQuality, SampleWindow, Scaler, VideoInfo } from "./types";
 
 export const CRF_MAP: Record<MatrixQuality, number> = {
@@ -166,10 +167,17 @@ export interface FfmpegArgsOptions {
    * repeats into a tail of its own, which the A/B window then played past the stretch and the size
    * counted.
    *
-   * Not for a stretch trimmed out of the whole video, which carries its own -t, nor for the command
-   * shown and the whole-file encode, which run to the end of the source.
+   * Also for a stretch trimmed out of the whole video by its frames (see buildTrimArgs). Not for the
+   * command shown and the whole-file encode, which run to the end of the source.
    */
   stretchSeconds?: number;
+  /**
+   * How many frames ffmpeg's decoder hands over ahead of the stretch, dropped by their count
+   * (`trim=start_frame`) before any other filter, so the encode starts on the frame after them
+   * whatever timestamps ffmpeg gives it, and the rate and the rebase to zero start from it. Only for a
+   * stretch trimmed out of the whole video (see buildTrimArgs).
+   */
+  firstFrame?: number;
 }
 
 export function buildFfmpegArgs(
@@ -205,12 +213,13 @@ export function buildFfmpegArgs(
   // it. The pad is only reached at full resolution, since scale's `-2` already lands on even
   // dimensions and padding an already-even frame is a no-op that only makes the command longer.
   const filters: string[] = [];
+  if (options.firstFrame != null) filters.push(`trim=start_frame=${options.firstFrame}`);
   if (cliState.fps) filters.push(...typedRateFilters(cliState.fps, info.fps, !!options.startVideoAtZero));
   else if (options.startVideoAtZero) filters.push("setpts=PTS-STARTPTS");
   if (isDownscale(cliState.scale)) filters.push(scaleFilter(cliState.scale, cliState.scaler));
   else if (cliState.pad) filters.push("pad=ceil(iw/2)*2:ceil(ih/2)*2");
   if (filters.length) args.push("-vf", filters.join(","));
-  if (options.stretchSeconds != null) args.push("-t", String(options.stretchSeconds));
+  if (options.stretchSeconds != null) args.push("-t", ffmpegSeconds(options.stretchSeconds));
   if (cliState.faststart) args.push("-movflags", "+faststart");
   if (cliState.audioMode === "copy") args.push("-c:a", "copy");
   else args.push("-an");
@@ -256,7 +265,7 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
     // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
     // file and throw away everything before the stretch asked for.
     "-ss",
-    String(seek),
+    ffmpegSeconds(seek),
     "-i",
     inName,
     // Counted from the seek. A stream copy stops at the first packet decoded at or after the end, and a
@@ -265,7 +274,7 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
     // it. It still holds frames shown after the end, decoded ahead of the B-frames before them, which
     // the encode stops short of (see FfmpegArgsOptions.stretchSeconds).
     "-t",
-    String(end + decodeLagSec - seek),
+    ffmpegSeconds(end + decodeLagSec - seek),
     "-c",
     "copy",
     // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into
@@ -277,6 +286,82 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
     "make_zero",
     outName,
   ];
+}
+
+/**
+ * Seconds as ffmpeg reads them in an option. String() puts a number below a millionth in exponent
+ * form ("4.440892098500626e-16", as a start a hair off zero comes out of arithmetic), which ffmpeg
+ * refuses ("Unable to parse option value"); such a number is written to the microsecond, all that
+ * ffmpeg's time parser keeps of any. Any other is written as String() writes it.
+ */
+export function ffmpegSeconds(seconds: number): string {
+  const text = String(seconds);
+  return /e/i.test(text) ? seconds.toFixed(6) : text;
+}
+
+/** What a trim reads of the loaded file (see SampleAnalysis.frameTimesSec and AppState's track ids);
+ * callers pass the state. */
+export type TrimTimeline = Pick<AppState, "frameTimesSec" | "videoTrackId" | "audioTrackId">;
+
+/**
+ * The encode of `window` straight out of the whole source, `inName`, for a file with no keyframe at
+ * or after zero to cut stretches out at ahead of their encodes (see canCutStretches).
+ *
+ * ffmpeg reads the video from its start, with its edit list ignored, and drops the frames its decoder
+ * hands over ahead of the stretch by their count (FfmpegArgsOptions.firstFrame): the stretch starts on
+ * the frame on screen at its start (see stretchStart), the one the A/B window pairs its first frame
+ * with, whatever timestamps ffmpeg gives the frames. Every time-based trim measured was off on some
+ * file: a copy clip whose edit starts part-way into a frame has ffmpeg drop that frame and time the
+ * next at zero where mediabunny times it later; a fragmented file with negative composition offsets
+ * runs two frames later on ffmpeg's clock; and on a fragmented file with no frame marked a keyframe
+ * an input seek fails and decoding resumes seconds on. Reading every frame rather than the edit list's
+ * (`-ignore_editlist`) is what makes the count the timeline's: ffmpeg plays lists of several edits,
+ * edits at another rate, and edits shorter than the media otherwise than mediabunny shows them, and
+ * every frame is what mediabunny shows. The video is then moved to zero and stopped at the stretch's
+ * length, as a cut stretch's is.
+ *
+ * The audio a copy keeps is the stretch's own, from a second reading of the same file seeked to the
+ * stretch's start (on the file's own clock, and to any packet, since a fragmented file with no frame
+ * marked a keyframe gives ffmpeg no point to seek to and the reading then had no audio at all). The
+ * streams are mapped by track: the video the frames were counted on, and the audio ffmpeg copies when
+ * it picks one itself (see defaultAudioTrackId). With the audio stripped, or none to copy, the file is
+ * read once.
+ *
+ * Where there are no frames to count (two share a time, see framesDecodedFrom), the stretch is trimmed
+ * by time as every one was before frames were counted.
+ */
+export function buildTrimArgs(
+  cliState: CliState,
+  info: VideoInfo,
+  window: SampleWindow,
+  timeline: TrimTimeline,
+  inName: string,
+  outName: string,
+): string[] {
+  const { frameTimesSec, videoTrackId, audioTrackId } = timeline;
+  if (!frameTimesSec.length) {
+    const args = buildFfmpegArgs(cliState, info, inName, outName);
+    const at = args.indexOf("-i") + 2;
+    args.splice(at, 0, "-ss", ffmpegSeconds(window.startSeconds), "-t", ffmpegSeconds(window.seconds));
+    return args;
+  }
+  const args = buildFfmpegArgs(cliState, info, inName, outName, {
+    startVideoAtZero: true,
+    firstFrame: Math.max(0, indexAtOrBefore(frameTimesSec, window.startSeconds)),
+    stretchSeconds: window.seconds,
+  });
+  const video = ["-map", videoTrackId != null ? `0:#${videoTrackId}` : "0:v:0"];
+  const reading =
+    cliState.audioMode === "copy" && audioTrackId != null
+      ? [
+          ...["-seek2any", "1", "-seek_timestamp", "1", "-ss", ffmpegSeconds(window.startSeconds), "-i", inName],
+          ...[...video, "-map", `1:#${audioTrackId}?`],
+        ]
+      : video;
+  const at = args.indexOf("-i");
+  args.splice(at + 2, 0, ...reading);
+  args.splice(at, 0, "-ignore_editlist", "1");
+  return args;
 }
 
 export function formatCliCommand(args: string[]): string {

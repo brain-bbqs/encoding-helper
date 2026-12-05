@@ -36,6 +36,9 @@ function initialAppState(): AppState {
     decodeLagSec: 0,
     unreadableFromSec: null,
     wholeDuration: null,
+    frameTimesSec: [],
+    videoTrackId: null,
+    audioTrackId: null,
     seekResults: null,
     reencodeResult: null,
   };

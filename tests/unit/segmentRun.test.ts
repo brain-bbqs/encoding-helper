@@ -310,6 +310,16 @@ describe("runWindows", () => {
     expect(runWindows().map((w) => w.startSeconds)).toEqual([1.7, 4.7, 10.7]);
   });
 
+  // Nothing to cut at, so each stretch is trimmed out of the whole video by its frames, and starts on
+  // the frame on screen at the second the sampler drew.
+  it("starts each stretch on a frame where the file has no keyframe to cut at", () => {
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    state.keyframeTimestampsSec = [];
+    state.frameTimesSec = Array.from({ length: 50 }, (_, i) => i * 0.4);
+    sampledEncode.segments = 3;
+    expect(runWindows().map((w) => w.startSeconds)).toEqual([0, 16 * 0.4, 33 * 0.4]);
+  });
+
   it("leaves the stretches where the sampler put them when there is no keyframe table", () => {
     vi.spyOn(Math, "random").mockReturnValue(0);
     state.keyframeTimestampsSec = [];
@@ -632,6 +642,23 @@ describe("prepareRun", () => {
   });
 });
 
+// Each core given the whole video holds a copy of it for the whole run, a gigabyte and more of the
+// page's memory for a long recording.
+describe("acquireWorkers", () => {
+  it("gives a whole video to no more cores than its copies fit in", () => {
+    vi.spyOn(navigator, "hardwareConcurrency", "get").mockReturnValue(8);
+    const ui = controls();
+    state.keyframeTimestampsSec = [];
+    state.source!.size = 300 * 2 ** 20;
+    expect(acquireWorkers(run, 4, ui)).toHaveLength(1);
+    state.source!.size = 200 * 2 ** 20;
+    expect(acquireWorkers(run, 4, ui)).toHaveLength(2);
+    // Cut stretches are a few hundred kilobytes a core, whatever the video's size.
+    state.keyframeTimestampsSec = [0, 2];
+    expect(acquireWorkers(run, 4, ui)).toHaveLength(4);
+  });
+});
+
 describe("dropWholeFileInput", () => {
   it("drops the whole video a run needed, and keeps cut stretches for the next run", async () => {
     const ui = controls();
@@ -780,10 +807,13 @@ describe("encodeWindows", () => {
     expect(core.execs.map((args) => args.filter((_, i) => args[i - 1] === "-t"))).toEqual([["2"], ["1.5"]]);
   });
 
-  // Trimmed after -i so the cut is frame-accurate: the two sides of the A/B window need to show the
-  // same content, not merely start close to it. The trim rebases the source's own timestamps, so the
-  // chain does not move the video to zero itself.
-  it("trims the whole video itself when the stretches could not be cut out beforehand", async () => {
+  // Trimmed by the count of frames ffmpeg decodes ahead of the stretch, so each starts on exactly the
+  // frame the A/B window pairs it with, whatever timestamps ffmpeg gives them (see buildTrimArgs);
+  // the audio a copy keeps comes from a second reading of the file, seeked to the stretch.
+  it("trims the whole video itself, frame by frame, when the stretches could not be cut out beforehand", async () => {
+    state.frameTimesSec = Array.from({ length: 600 }, (_, i) => i / 30);
+    state.videoTrackId = 1;
+    state.audioTrackId = 2;
     const ui = controls();
     const workers = acquireWorkers(run, 1, ui);
     const data = new Uint8Array(8);
@@ -795,15 +825,37 @@ describe("encodeWindows", () => {
       wholeFileOn: workers,
     };
     await encodeWindows(run, { ...cli, fps: 15 }, inputs, workers, ui, () => {});
-    expect(afterInput(core.execs[0], 6)).toEqual(["-i", "et_in.mp4", "-ss", "0", "-t", "2"]);
-    expect(afterInput(core.execs[1], 6)).toEqual(["-i", "et_in.mp4", "-ss", "6", "-t", "2"]);
+    const reading = (start: string): string[] => [
+      "-y",
+      "-ignore_editlist",
+      "1",
+      "-i",
+      "et_in.mp4",
+      "-seek2any",
+      "1",
+      "-seek_timestamp",
+      "1",
+      "-ss",
+      start,
+      "-i",
+      "et_in.mp4",
+      "-map",
+      "0:#1",
+      "-map",
+      "1:#2?",
+    ];
+    expect(core.execs.map((args) => args.slice(0, 17))).toEqual([reading("0"), reading("6")]);
     expect(core.writes).toEqual(["et_in.mp4"]);
+    expect(core.execs.map((args) => args[args.indexOf("-vf") + 1])).toEqual(
+      [0, 180].map(
+        (frame) =>
+          `trim=start_frame=${frame},settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2`,
+      ),
+    );
     for (const args of core.execs) {
-      // The trim's own, and no second one from the cut stretches' encode.
+      // Its own, after the filters, and no other.
       expect(args.filter((a) => a === "-t")).toHaveLength(1);
-      expect(args[args.indexOf("-vf") + 1]).toBe(
-        "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
-      );
+      expect(args.slice(args.indexOf("-vf") + 2, args.indexOf("-vf") + 4)).toEqual(["-t", "2"]);
     }
   });
 

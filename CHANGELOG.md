@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.31
+
+#### 🐛 Bug Fix
+
+- Side-by-Side now lines up on short copied clips and other videos without usable keyframes, and shows or explains originals it previously left black ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+
 ## 1.5.30
 
 #### 🐛 Bug Fix

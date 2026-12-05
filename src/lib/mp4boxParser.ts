@@ -3,9 +3,10 @@
 // so it can jump past large mdat payloads it doesn't need to buffer rather than forcing us to read
 // them byte-for-byte.
 
-import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo, type MP4BoxSample } from "mp4box";
+import MP4Box, { type ISOFile, type MP4BoxBox, type MP4BoxInfo, type MP4BoxSample, type MP4BoxTrak } from "mp4box";
 import type { ChunkedSource } from "./chunkedSource";
-import type { BoxNode, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
+import type { NalLayout } from "./nalUnits";
+import type { AppState, BoxNode, DecodeStart, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
 
 interface Mp4BoxParseResult {
   mp4boxFile: ISOFile;
@@ -125,7 +126,7 @@ function editListTicks(
   timescale: number,
 ): { offset: number; delay: number } | null {
   const moov = mp4boxFile.moov;
-  const entries = moov?.traks?.find((t) => t.tkhd?.track_id === trackId)?.edts?.elst?.entries ?? [];
+  const entries = trakOf(mp4boxFile, trackId)?.edts?.elst?.entries ?? [];
   // Without the movie's ticks the list's lengths cannot be read, so it is read as no list at all.
   const movieTimescale = moov?.mvhd?.timescale;
   if (!movieTimescale) return null;
@@ -142,6 +143,23 @@ function editListTicks(
   return null;
 }
 
+/** Track `trackId`'s box, or undefined for a track the moov does not hold (or a moov never read). */
+function trakOf(mp4boxFile: ISOFile, trackId: number): MP4BoxTrak | undefined {
+  return mp4boxFile.moov?.traks?.find((t) => t.tkhd?.track_id === trackId);
+}
+
+/**
+ * The keyframes, by their place in decode order, of a track whose sync sample table numbers its
+ * samples from 0, or null for any other track. The format counts from 1, and mp4box matches the
+ * entries against that, so it takes the frame before each keyframe for one and the first keyframe for
+ * none; ffmpeg reads a table whose first entry is 0 as counting from 0 (mov.c's key_off), which finds
+ * them where they are, and a copy cut at them lands on them.
+ */
+function zeroBasedKeyframes(mp4boxFile: ISOFile, trackId: number): Set<number> | null {
+  const numbers = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stss?.sample_numbers;
+  return numbers?.length && numbers[0] === 0 ? new Set(Array.from(numbers)) : null;
+}
+
 // Sample table (decode order) + GOP / keyframe / B-frame analysis.
 export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number, timescale: number): SampleAnalysis {
   const info = mp4boxFile.getTrackSamplesInfo(videoTrackId);
@@ -149,12 +167,13 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const ts = timescale || 1;
   const edit = editListTicks(mp4boxFile, videoTrackId, ts);
   const offset = edit?.offset ?? 0;
-  const samples: SampleInfo[] = info.map((s) => ({
+  const zeroBased = zeroBasedKeyframes(mp4boxFile, videoTrackId);
+  const samples: SampleInfo[] = info.map((s, i) => ({
     size: s.size,
     // Moved in ticks and only then turned into seconds, which is how mediabunny works it out, so a
     // frame's time is the very number the A/B window and a stretch's start ask for it by.
     ctsSec: (s.cts - offset) / ts,
-    is_sync: !!s.is_sync,
+    is_sync: zeroBased ? zeroBased.has(i) : !!s.is_sync,
   }));
   const keyframeDecodeIndices: number[] = [];
   samples.forEach((s, i) => {
@@ -198,7 +217,67 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
     keyframeSeekTimesSec,
     decodeLagSec,
     unreadableFromSec,
+    // As if the decoder starts on the first frame, which it does on any file that starts as an
+    // encoder writes one; the load reads the frames to see where it does (see lib/videoPackets).
+    frameTimesSec: framesDecodedFrom(samples, { index: 0, open: false }),
   };
+}
+
+/**
+ * The times of the frames ffmpeg's decoder hands over from `start` on, reading the file with its edit
+ * list ignored (see SampleAnalysis.frameTimesSec), in the order they are shown: none decoded before
+ * the frame it starts on, and none an open start leaves out, those decoded after it but shown before
+ * it. Empty where two of them share a time, since a frame's place among them can then not be told
+ * from its time.
+ */
+export function framesDecodedFrom(samples: SampleInfo[], start: DecodeStart): number[] {
+  const decoded = samples.slice(start.index);
+  const times = decoded
+    .filter((s, i) => !(start.open && i > 0 && s.ctsSec < decoded[0].ctsSec))
+    .map((s) => s.ctsSec)
+    .sort((a, b) => a - b);
+  return times.some((t, i) => i > 0 && t === times[i - 1]) ? [] : times;
+}
+
+/**
+ * `analysis` as a file with no keyframe table reads: no keyframes, no times to seek them by, no GOPs,
+ * and no frame marked as one. For a table that calls every frame a keyframe in a stream whose frames'
+ * own bytes say otherwise (see keyframesMislabelled): a copy cut at any of them lands on a frame that
+ * cannot be decoded on its own, and Inspect would report a GOP of one frame.
+ */
+export function withoutKeyframes(analysis: SampleAnalysis): SampleAnalysis {
+  return {
+    ...analysis,
+    samples: analysis.samples.map((s) => ({ ...s, is_sync: false })),
+    gopLengths: [],
+    keyframeTimestampsSec: [],
+    keyframeSeekTimesSec: [],
+  };
+}
+
+/**
+ * How track `trackId` packs its frames' NAL units (see decodeStartOf), or null for a codec that has
+ * none, or none read: H.264 and HEVC sample entries carry the length of each unit's length field.
+ */
+export function nalLayout(mp4boxFile: ISOFile, trackId: number): NalLayout | null {
+  const entry = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stsd?.entries?.[0];
+  const avc = entry?.avcC?.lengthSizeMinusOne;
+  if (avc != null) return { codec: "avc", lengthSize: avc + 1 };
+  const hevc = entry?.hvcC?.lengthSizeMinusOne;
+  return hevc != null ? { codec: "hevc", lengthSize: hevc + 1 } : null;
+}
+
+/**
+ * The audio track ffmpeg copies when it picks one itself, as the cut stretches and the whole-file
+ * encode do: the first the file marks to be played (its header's "enabled" flag, which ffmpeg reads
+ * as the default), or the first there is. Null for a file with no audio. ffmpeg also weighs a track's
+ * channel count, which the sample entry does not reliably state; files ffmpeg writes mark the first
+ * track of each kind alone.
+ */
+export function defaultAudioTrackId(mp4boxFile: ISOFile): number | null {
+  const audio = (mp4boxFile.moov?.traks ?? []).filter((t) => t.mdia?.hdlr?.handler === "soun");
+  const chosen = audio.find((t) => ((t.tkhd?.flags ?? 0) & 1) === 1) ?? audio.at(0);
+  return chosen?.tkhd?.track_id ?? null;
 }
 
 /**
@@ -238,21 +317,23 @@ function firstMisplacedFragmentFrame(mp4boxFile: ISOFile, info: MP4BoxSample[], 
   return earliest;
 }
 
-// Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).
-export function nearestKeyframeAtOrBefore(keyframeTimestampsSec: number[], t: number): number | null {
+/** The index of the last of `sorted` (ascending) at or before `t`, or -1 when `t` comes before all
+ * of them. A binary search: a long recording's frame list holds millions. */
+export function indexAtOrBefore(sorted: readonly number[], t: number): number {
   let lo = 0;
-  let hi = keyframeTimestampsSec.length - 1;
-  let ans: number | null = null;
+  let hi = sorted.length - 1;
   while (lo <= hi) {
     const mid = (lo + hi) >> 1;
-    if (keyframeTimestampsSec[mid] <= t) {
-      ans = keyframeTimestampsSec[mid];
-      lo = mid + 1;
-    } else {
-      hi = mid - 1;
-    }
+    if (sorted[mid] <= t) lo = mid + 1;
+    else hi = mid - 1;
   }
-  return ans;
+  return hi;
+}
+
+// Largest keyframe timestamp <= t (or null if t is before the first keyframe).
+export function nearestKeyframeAtOrBefore(keyframeTimestampsSec: number[], t: number): number | null {
+  const at = indexAtOrBefore(keyframeTimestampsSec, t);
+  return at < 0 ? null : keyframeTimestampsSec[at];
 }
 
 /**
@@ -271,4 +352,20 @@ export function snapToKeyframe(keyframeTimestampsSec: number[], t: number): numb
 /** The first keyframe at or after zero, the first a stretch can start on; null when there is none. */
 export function firstKeyframeFromZero(keyframeTimestampsSec: number[]): number | null {
   return keyframeTimestampsSec.find((k) => k >= 0) ?? null;
+}
+
+/** Whether stretches can be copy-cut out of the file ahead of their encodes: only from a keyframe at
+ * or after zero (see snapToKeyframe). Otherwise each is trimmed out of the whole video. */
+export function canCutStretches(timeline: Pick<AppState, "keyframeTimestampsSec">): boolean {
+  return firstKeyframeFromZero(timeline.keyframeTimestampsSec) != null;
+}
+
+/**
+ * Where a stretch asked to start at `t` starts: on the keyframe it is cut at (see snapToKeyframe), or,
+ * with nothing to cut at, on the frame on screen at `t`, the frame its trim starts on (see
+ * buildTrimArgs), never one before zero. The one rule both the run and the sample picker's preview
+ * go by, so the frame shown under the band is the one the encode starts on. `t` itself with neither.
+ */
+export function stretchStart(timeline: Pick<AppState, "keyframeTimestampsSec" | "frameTimesSec">, t: number): number {
+  return snapToKeyframe(canCutStretches(timeline) ? timeline.keyframeTimestampsSec : timeline.frameTimesSec, t);
 }

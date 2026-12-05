@@ -40,6 +40,22 @@ export function poolSizeFor(items: number, hardwareConcurrency = navigator.hardw
   return Math.max(1, Math.min(MAX_POOL_WORKERS, cpus - 1, items));
 }
 
+/**
+ * How many bytes of whole-video copies the pool's cores may hold between them while each trims its
+ * stretches out of the whole video (see segmentRun's prepareRun), which every core does for a file
+ * with nothing to cut stretches out at. Each holds its own copy for the run, and decodes it from the
+ * start for every stretch: in Chromium a 611 MB recording took the page's renderer to 2.8 GB on one
+ * core and 4.7 GB on three. Half a gigabyte keeps a short clip's run on every core and a long
+ * recording's on one.
+ */
+export const WHOLE_FILE_POOL_BYTES = 512 * 2 ** 20;
+
+/** How many cores a whole video of `bytes` may be handed to at once (see WHOLE_FILE_POOL_BYTES): at
+ * least one, and no limit for a video whose size is not known. */
+export function wholeFileCores(bytes: number): number {
+  return bytes > 0 ? Math.max(1, Math.floor(WHOLE_FILE_POOL_BYTES / bytes)) : Infinity;
+}
+
 /** `count` cores, the app's default one first, the rest created once and reused after that. */
 export function ffmpegPool(count: number): FfmpegWorker[] {
   const wanted = Math.max(1, count);

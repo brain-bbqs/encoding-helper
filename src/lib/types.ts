@@ -103,6 +103,23 @@ export interface SampleAnalysis {
    * extractSampleAnalysis).
    */
   unreadableFromSec: number | null;
+  /**
+   * The times (see SampleInfo.ctsSec) of the frames ffmpeg's decoder hands over reading the file with
+   * its edit list ignored, in the order they are shown: every frame, those an edit list puts before
+   * zero included, from the first one it can start on (see framesDecodedFrom). A stretch with no
+   * keyframe to cut it out at starts on one of these and is trimmed out of the whole video by its
+   * place among them (see buildTrimArgs). Empty where two frames share a time, which leaves no place.
+   */
+  frameTimesSec: number[];
+}
+
+/**
+ * Where ffmpeg's decoder starts handing frames over: the frame's place in decode order, and whether
+ * it leaves out the frames decoded after it but shown before it (see decodeStartOf).
+ */
+export interface DecodeStart {
+  index: number;
+  open: boolean;
 }
 
 /** A flattened, serializable node in the MP4 box/atom tree. */
@@ -357,6 +374,13 @@ export interface AppState {
    * the file, such as its bitrates, are taken over this.
    */
   wholeDuration: number | null;
+  /** See SampleAnalysis.frameTimesSec. */
+  frameTimesSec: number[];
+  /** The id of the video track the tabs read (the first), which a trim maps (see buildTrimArgs). */
+  videoTrackId: number | null;
+  /** The id of the audio track ffmpeg copies when it picks one itself, or null for a file with no
+   * audio (see defaultAudioTrackId). */
+  audioTrackId: number | null;
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }
