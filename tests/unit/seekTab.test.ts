@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sample } from "../fixtures/samples";
 import { seekResult } from "../fixtures/seekResult";
 import { resetState, state } from "../../src/lib/state";
+import { BROWSER_CANNOT_START } from "../../src/lib/videoPackets";
 import { capArguments } from "./helpers/arguments";
 import { deferred, flush } from "./helpers/async";
 import { gridRows, gridValue } from "./helpers/grid";
@@ -815,6 +816,19 @@ describe("renderGopStructure", () => {
     );
     // Right under the B-frames badge, where a file with GOPs has its histogram.
     expect(teach[0].previousElementSibling?.querySelector(".badge")).not.toBeNull();
+  });
+
+  // The seeking test refuses to run where the load found this browser cannot decode the video (see
+  // runSeekTest), so there are no decode times to point to.
+  it("says nothing of decode times for a file whose keyframe table is empty and whose seeking test cannot run", () => {
+    state.samples = Array.from({ length: 90 }, () => sample(0, 1));
+    state.originalUndecodable = BROWSER_CANNOT_START;
+    const note = renderTab().querySelectorAll(".teach")[0].textContent;
+    expect(note).toContain(
+      "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
+        "distances for the seeking test to report.",
+    );
+    expect(note).not.toContain("decode times");
   });
 
   it("says nothing about unmarked keyframes for a file that has them", () => {

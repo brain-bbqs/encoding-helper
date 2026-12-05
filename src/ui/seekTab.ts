@@ -6,7 +6,7 @@
 import { errorMessage } from "@brain-bbqs/utils";
 import { button, h, svgEl } from "@brain-bbqs/ui";
 import { badgeEl, dataTable, factGrid, fold, section, teachBox } from "../lib/dom";
-import { GOP_TEACH, gopRunNote, KEYFRAMES_UNMARKED_NOTE, SEEK_TEST_INTRO } from "../lib/explainers";
+import { GOP_TEACH, gopRunNote, keyframesUnmarkedNote, SEEK_TEST_INTRO } from "../lib/explainers";
 import { FALLBACK_FPS, fmtMs, NO_VALUE } from "../lib/format";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { nearestKeyframeAtOrBefore } from "../lib/mp4boxParser";
@@ -89,7 +89,7 @@ export function renderGopStructure(panel: HTMLElement): void {
     if (note) sec.append(h("div", "progress-label", note));
   }
   // Where the histogram goes, what stands in for it: why every GOP figure is a dash.
-  if (!gop.length) sec.append(teachBox(KEYFRAMES_UNMARKED_NOTE, "🔑"));
+  if (!gop.length) sec.append(teachBox(keyframesUnmarkedNote(!state.originalUndecodable), "🔑"));
   // What a GOP is, under this file's own: the card leads with the measurement, like the others.
   sec.append(teachBox(GOP_TEACH, "🔑"));
 
