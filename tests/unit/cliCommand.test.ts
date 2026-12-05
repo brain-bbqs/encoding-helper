@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
+import { frameTimes } from "../fixtures/samples";
 import { BASE_CLI } from "../fixtures/state";
 import {
   buildCutArgs,
   buildFfmpegArgs,
+  buildTrimArgs,
   computeGop,
   CRF_MAP,
   describeScale,
@@ -13,6 +15,8 @@ import {
   scaledDimensions,
   scaleFilter,
   type CutTimeline,
+  ffmpegSeconds,
+  type TrimTimeline,
 } from "../../src/lib/cliCommand";
 import type { CliState, VideoInfo } from "../../src/lib/types";
 
@@ -228,6 +232,29 @@ describe("buildFfmpegArgs", () => {
     expect(buildFfmpegArgs(baseCli(), info, "in.mp4", "out.mp4", options)).not.toContain("-t");
   });
 
+  // ffmpeg counts the frames its decoder hands over, so dropping a number of them starts the video on
+  // that frame whatever timestamps they carry; ahead of every other filter, so the rate and the
+  // rebase to zero start from it.
+  it("drops the frames ahead of the first one asked for, before any other filter", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 15, scale: 0.5 }), info, "in.mp4", "out.mp4", {
+      startVideoAtZero: true,
+      firstFrame: 45,
+    });
+    expect(args[args.indexOf("-vf") + 1]).toBe(
+      "trim=start_frame=45,settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,scale=trunc(iw*0.5/2)*2:-2:flags=lanczos",
+    );
+    // From the first frame too, which still says where the trim is.
+    const fromFirst = buildFfmpegArgs(baseCli({ pad: false }), info, "in.mp4", "out.mp4", { firstFrame: 0 });
+    expect(fromFirst[fromFirst.indexOf("-vf") + 1]).toBe("trim=start_frame=0");
+  });
+
+  // A stretch's length can come out of arithmetic as a number String() writes in exponent form,
+  // which ffmpeg refuses as an option value.
+  it("writes the stretch's length in a form ffmpeg reads", () => {
+    const args = buildFfmpegArgs(baseCli(), info, "in.mp4", "out.mp4", { stretchSeconds: 1e-7 });
+    expect(args[args.indexOf("-t") + 1]).toBe("0.000000");
+  });
+
   it("starts the video at zero even when nothing else filters it", () => {
     const args = buildFfmpegArgs(baseCli({ pad: false }), info, "snip.mp4", "out.mp4", { startVideoAtZero: true });
     expect(args[args.indexOf("-vf") + 1]).toBe("setpts=PTS-STARTPTS");
@@ -347,6 +374,171 @@ describe("buildCutArgs", () => {
   // on the start keeps the stretch in the cut, from whatever keyframe ffmpeg goes back to.
   it("seeks to the stretch's own start when it is not one of the keyframes", () => {
     expect(seekAndLength({ startSeconds: 5, seconds: 2 }, [0, 10])).toEqual(["5", "2"]);
+  });
+
+  // Half way between -0.3 and 0.1 + 0.2 comes out of the arithmetic as 2.8e-17, which String() writes
+  // in exponent form and ffmpeg refuses as a time.
+  it("writes a seek a hair off zero in a form ffmpeg reads", () => {
+    expect(seekAndLength({ startSeconds: 0, seconds: 2 }, [0, 0.3], [-0.3, 0.1 + 0.2])[0]).toBe("0.000000");
+  });
+});
+
+describe("ffmpegSeconds", () => {
+  it("writes seconds as they are when ffmpeg can read them so", () => {
+    expect(ffmpegSeconds(2)).toBe("2");
+    expect(ffmpegSeconds(0.23333333333333334)).toBe("0.23333333333333334");
+    expect(ffmpegSeconds(-1.5)).toBe("-1.5");
+  });
+
+  // ffmpeg's time parser reads digits, a point and digits, and keeps microseconds.
+  it("writes a number String() would put in exponent form to the microsecond", () => {
+    expect(ffmpegSeconds(4.440892098500626e-16)).toBe("0.000000");
+    expect(ffmpegSeconds(-2.5e-7)).toBe("-0.000000");
+    expect(ffmpegSeconds(9.5e-7)).toBe("0.000001");
+    expect(ffmpegSeconds(1.25e-5)).toBe("0.0000125");
+  });
+});
+
+describe("buildTrimArgs", () => {
+  /** 20 s of 30 fps frames, and the tracks a trim maps: video 1, audio 2. */
+  const FRAMES = frameTimes(600);
+  function timeline(over: Partial<TrimTimeline> = {}): TrimTimeline {
+    return { frameTimesSec: FRAMES, videoTrackId: 1, audioTrackId: 2, ...over };
+  }
+
+  // The whole file decoded from its first frame with its edit list ignored, the frames ahead of the
+  // stretch dropped by their count, the video moved to zero and stopped at the stretch's length. The
+  // audio a copy keeps comes from a second reading of the same file, seeked to the stretch.
+  it("trims a stretch out of the whole video by its frames, its audio from a second, seeked reading", () => {
+    expect(buildTrimArgs(baseCli(), info, { startSeconds: 6, seconds: 2 }, timeline(), "et_in.mp4", "out.mp4")).toEqual(
+      [
+        "-y",
+        "-ignore_editlist",
+        "1",
+        "-i",
+        "et_in.mp4",
+        "-seek2any",
+        "1",
+        "-seek_timestamp",
+        "1",
+        "-ss",
+        "6",
+        "-i",
+        "et_in.mp4",
+        "-map",
+        "0:#1",
+        "-map",
+        "1:#2?",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "25",
+        "-preset",
+        "superfast",
+        "-g",
+        "30",
+        "-keyint_min",
+        "30",
+        "-sc_threshold",
+        "0",
+        "-bf",
+        "0",
+        "-pix_fmt",
+        "yuv420p",
+        "-vf",
+        "trim=start_frame=180,setpts=PTS-STARTPTS,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+        "-t",
+        "2",
+        "-c:a",
+        "copy",
+        "out.mp4",
+      ],
+    );
+  });
+
+  it("counts the frames up to the one on screen at the stretch's start", () => {
+    const vf = (startSeconds: number, frameTimesSec = FRAMES): string => {
+      const args = buildTrimArgs(baseCli(), info, { startSeconds, seconds: 2 }, timeline({ frameTimesSec }), "a", "b");
+      return args[args.indexOf("-vf") + 1].split(",")[0];
+    };
+    expect(vf(0)).toBe("trim=start_frame=0");
+    expect(vf(6.01)).toBe("trim=start_frame=180");
+    // Frames ffmpeg decodes before zero, which a copy trimmed part-way into a GOP keeps, count too.
+    expect(vf(0, [-0.1, -0.05, 0, 0.05])).toBe("trim=start_frame=2");
+    // A start before every frame drops none.
+    expect(vf(0, [0.02, 0.07])).toBe("trim=start_frame=0");
+  });
+
+  it("drops the frames at a typed rate and a scale before rating, rebasing or scaling them", () => {
+    const args = buildTrimArgs(
+      baseCli({ fps: 7.5, scale: 0.5 }),
+      info,
+      { startSeconds: 1, seconds: 3 },
+      timeline(),
+      "a",
+      "b",
+    );
+    expect(args[args.indexOf("-vf") + 1]).toBe(
+      "trim=start_frame=30,settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=7.5:round=up,scale=trunc(iw*0.5/2)*2:-2:flags=lanczos",
+    );
+    expect(args.filter((a) => a === "-t")).toEqual(["-t"]);
+    expect(args[args.indexOf("-t") + 1]).toBe("3");
+  });
+
+  // Nothing of the audio is kept, so there is nothing to read it from.
+  it("reads the file once when the audio is stripped, or there is none to copy", () => {
+    for (const [cli, over] of [
+      [baseCli({ audioMode: "strip" }), {}],
+      [baseCli(), { audioTrackId: null }],
+    ] as const) {
+      const args = buildTrimArgs(cli, info, { startSeconds: 6, seconds: 2 }, timeline(over), "a", "b");
+      expect(args.slice(0, 7)).toEqual(["-y", "-ignore_editlist", "1", "-i", "a", "-map", "0:#1"]);
+      expect(args.filter((a) => a === "-i")).toHaveLength(1);
+    }
+  });
+
+  it("maps the first video and audio streams where the file's track ids are not known", () => {
+    const args = buildTrimArgs(
+      baseCli(),
+      info,
+      { startSeconds: 6, seconds: 2 },
+      timeline({ videoTrackId: null }),
+      "a",
+      "b",
+    );
+    expect(args.slice(args.indexOf("-map"), args.indexOf("-map") + 4)).toEqual(["-map", "0:v:0", "-map", "1:#2?"]);
+  });
+
+  it("writes the audio's seek in a form ffmpeg reads", () => {
+    const args = buildTrimArgs(baseCli(), info, { startSeconds: 4e-16, seconds: 2 }, timeline(), "a", "b");
+    expect(args[args.indexOf("-ss") + 1]).toBe("0.000000");
+  });
+
+  // Two frames at one time leave no count to trim by (see framesDecodedFrom), so the stretch is
+  // trimmed by time, as every keyframe-less stretch was before frames were counted.
+  it("trims by time where there are no frames to count", () => {
+    const args = buildTrimArgs(
+      baseCli({ fps: 15 }),
+      info,
+      { startSeconds: 6, seconds: 2 },
+      timeline({ frameTimesSec: [] }),
+      "a",
+      "b",
+    );
+    expect(args.slice(0, 7)).toEqual(["-y", "-i", "a", "-ss", "6", "-t", "2"]);
+    expect(args[args.indexOf("-vf") + 1]).toBe(
+      "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+    );
+    expect(args.filter((a) => a === "-t")).toHaveLength(1);
+    const nearZero = buildTrimArgs(
+      baseCli(),
+      info,
+      { startSeconds: 4e-16, seconds: 2 },
+      timeline({ frameTimesSec: [] }),
+      "a",
+      "b",
+    );
+    expect(nearZero.slice(3, 5)).toEqual(["-ss", "0.000000"]);
   });
 });
 

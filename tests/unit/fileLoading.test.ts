@@ -7,9 +7,11 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { infoIcon } from "../../src/lib/dom";
 import { resetState, state } from "../../src/lib/state";
+import type { PacketFindings } from "../../src/lib/videoPackets";
 import type { SampleInfo } from "../../src/lib/types";
 import { getElements, type AppElements } from "../../src/ui/elements";
 import { initFileLoadingUi } from "../../src/ui/fileLoading";
+import { allSyncSamples } from "../fixtures/samples";
 import { deferred, flush } from "./helpers/async";
 import { setUrl } from "./helpers/url";
 
@@ -24,21 +26,34 @@ const { BlobSource, UrlSource } = vi.hoisted(() => ({
     constructor(public blob: Blob) {}
   },
   UrlSource: class UrlSource {
-    constructor(public url: string) {}
+    // Only set where the load passes options, so a plain one compares equal to `new UrlSource(url)`.
+    declare options?: unknown;
+    constructor(
+      public url: string,
+      options?: unknown,
+    ) {
+      if (options !== undefined) this.options = options;
+    }
   },
 }));
 /** Every mediabunny Input disposed since the test began, in order. */
 const disposedInputs = vi.hoisted((): unknown[] => []);
 /** When `hold` is set, the next load of mediabunny waits for it, standing in for a slow download. */
 const mediabunnyLoad = vi.hoisted((): { hold: Promise<void> | null } => ({ hold: null }));
-/** The frames the parsed sample table holds, and where it says they stop being readable, which a
- * test can set. */
-const parsed = vi.hoisted((): { samples: SampleInfo[]; unreadableFromSec: number | null } => ({
-  samples: [],
-  unreadableFromSec: null,
-}));
+/** The frames the parsed sample table holds, where it says they stop being readable, and where its
+ * keyframes are shown, which a test can set. */
+const parsed = vi.hoisted(
+  (): { samples: SampleInfo[]; unreadableFromSec: number | null; keyframeTimestampsSec: number[] } => ({
+    samples: [],
+    unreadableFromSec: null,
+    keyframeTimestampsSec: [],
+  }),
+);
 
-vi.mock("../../src/lib/mp4boxParser", () => ({
+// The pure readings of the parse (the frame list, the audio track, the NAL layout) are the real ones,
+// over whatever stand-in for mp4box's file a test hands back.
+vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/mp4boxParser")>()),
   parseWithMp4Box,
   extractBoxTree: () => [{ type: "moov", start: 0, size: 100, children: [] }],
   detectFaststart: () => true,
@@ -46,13 +61,33 @@ vi.mock("../../src/lib/mp4boxParser", () => ({
     samples: parsed.samples,
     gopLengths: [1],
     hasBFrames: true,
-    keyframeTimestampsSec: [0],
+    keyframeTimestampsSec: parsed.keyframeTimestampsSec,
     // A table of its own, so which of the two is copied where shows.
     keyframeSeekTimesSec: [-0.25],
     decodeLagSec: 0.0625,
     unreadableFromSec: parsed.unreadableFromSec,
+    // Not the samples' own times, so whether the load kept the parse's list or worked one out shows.
+    frameTimesSec: [0, 0.5],
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
+}));
+
+/** What the packet reads (lib/videoPackets) come back with, which a test can set, and what the
+ * reader handed to them was made over. */
+const packets = vi.hoisted(() => ({
+  findings: null as PacketFindings | null,
+  readers: [] as unknown[],
+}));
+const readPacketFindings = vi.hoisted(() => vi.fn());
+const ffmpegDecodeStart = vi.hoisted(() => vi.fn());
+vi.mock("../../src/lib/videoPackets", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/videoPackets")>()),
+  packetReader: (_mb: unknown, track: unknown) => {
+    packets.readers.push(track);
+    return { reader: track };
+  },
+  readPacketFindings,
+  ffmpegDecodeStart,
 }));
 
 vi.mock("../../src/lib/mediabunnyMeta", () => ({ loadMediabunnyMetadata }));
@@ -129,7 +164,11 @@ beforeEach(() => {
   mediabunnyLoad.hold = null;
   parsed.samples = [{ size: 1, ctsSec: 0, is_sync: true }];
   parsed.unreadableFromSec = null;
+  parsed.keyframeTimestampsSec = [0];
+  packets.readers.length = 0;
   vi.clearAllMocks();
+  readPacketFindings.mockImplementation(async () => ({ browserCannotStart: false, keyframesMislabelled: false }));
+  ffmpegDecodeStart.mockResolvedValue({ index: 0, open: false });
   parseWithMp4Box.mockResolvedValue({ mp4boxFile: {}, info: { videoTracks: [{ id: 1, timescale: 600 }] } });
   loadMediabunnyMetadata.mockResolvedValue(metadata());
   vi.spyOn(ChunkedSource, "fromUrl").mockImplementation(fromUrl);
@@ -162,6 +201,10 @@ describe("loading a file", () => {
     expect(state.keyframeSeekTimesSec).toEqual([-0.25]);
     expect(state.decodeLagSec).toBe(0.0625);
     expect(state.unreadableFromSec).toBe(null);
+    // The parse's own, counted from the first frame: a file cut at its keyframes never counts them.
+    expect(state.frameTimesSec).toEqual([0, 0.5]);
+    expect(state.videoTrackId).toBe(1);
+    expect(state.audioTrackId).toBeNull();
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
     expect(els.app.style.display).toBe("block");
     expect(onLoaded).toHaveBeenCalledOnce();
@@ -598,6 +641,184 @@ describe("whether this browser decodes the video", () => {
     expect(state.source).toBeNull();
     expect(onLoaded).not.toHaveBeenCalled();
     expect(disposedInputs).toEqual([loadMediabunnyMetadata.mock.calls[0][0]]);
+  });
+});
+
+// What the video's own packets say, read once as the file loads (see lib/videoPackets): where
+// ffmpeg's decoder starts, whether the keyframe table can be trusted, and whether this browser can
+// start decoding anywhere.
+describe("what the load reads off the video's packets", () => {
+  function findings(over: Partial<PacketFindings>): void {
+    readPacketFindings.mockResolvedValue({ browserCannotStart: false, keyframesMislabelled: false, ...over });
+  }
+
+  /** A parse whose video track, 1, packs its H.264 NAL units behind four-byte lengths. */
+  function avcParse(): void {
+    const stsd = { entries: [{ avcC: { lengthSizeMinusOne: 3 } }] };
+    const traks = [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stsd } } } }];
+    parseWithMp4Box.mockResolvedValue({
+      mp4boxFile: { moov: { traks } },
+      info: { videoTracks: [{ id: 1, timescale: 600 }] },
+    });
+  }
+
+  it("reads them through mediabunny's video track, with the frames, the duration and the codec's answer", async () => {
+    parsed.samples = allSyncSamples(3);
+    parsed.unreadableFromSec = 3;
+    const track = { id: 1, canDecode: async () => true };
+    loadMediabunnyMetadata.mockResolvedValue(metadata({ videoTrack: track }));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+
+    expect(packets.readers).toEqual([track]);
+    expect(readPacketFindings).toHaveBeenCalledWith(
+      { reader: track },
+      // The keyframe check looks no further into the file than where it stops being readable.
+      { samples: parsed.samples, readableSeconds: 3, browserDecodes: true },
+    );
+  });
+
+  // ffmpeg outputs nothing decoded ahead of the first frame it can start on, so the frames a trim
+  // counts start there, which the frames' own NAL units say.
+  it("counts a file's frames from where ffmpeg's decoder starts when it has no keyframe to cut at", async () => {
+    avcParse();
+    parsed.samples = allSyncSamples(4);
+    parsed.keyframeTimestampsSec = [];
+    ffmpegDecodeStart.mockResolvedValue({ index: 2, open: false });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(ffmpegDecodeStart).toHaveBeenCalledWith({ reader: { id: 1 } }, { codec: "avc", lengthSize: 4 });
+    expect(state.frameTimesSec).toEqual([2 / 30, 3 / 30]);
+  });
+
+  // A recording begun part-way into a long GOP has its first IDR hundreds of packets in, tens of
+  // megabytes over a URL, all for a count a file cut at its keyframes never uses.
+  it("reads nothing to find where ffmpeg's decoder starts on a file it cuts at its keyframes", async () => {
+    avcParse();
+    parsed.samples = allSyncSamples(4);
+    ffmpegDecodeStart.mockResolvedValue({ index: 2, open: false });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(ffmpegDecodeStart).not.toHaveBeenCalled();
+    expect(state.frameTimesSec).toEqual([0, 0.5]);
+  });
+
+  it("empties a keyframe table that calls every frame a keyframe when the frames say otherwise", async () => {
+    parsed.samples = allSyncSamples(3);
+    findings({ keyframesMislabelled: true });
+    ffmpegDecodeStart.mockResolvedValue({ index: 1, open: false });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.keyframeTimestampsSec).toEqual([]);
+    expect(state.keyframeSeekTimesSec).toEqual([]);
+    expect(state.gopLengths).toEqual([]);
+    expect(state.samples.map((s) => s.is_sync)).toEqual([false, false, false]);
+    // Trimmed now, so its frames are counted from where ffmpeg's decoder starts.
+    expect(state.frameTimesSec).toEqual([1 / 30, 2 / 30]);
+  });
+
+  it("keeps the table when the frames bear it out", async () => {
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.keyframeTimestampsSec).toEqual([0]);
+    expect(state.gopLengths).toEqual([1]);
+  });
+
+  // getCanvas falls back to the first frame it can start from, and with none every read comes back
+  // empty: the panes say so rather than staying black.
+  it("notes a video none of whose frames this browser can start decoding from", async () => {
+    findings({ browserCannotStart: true });
+    loadMediabunnyMetadata.mockResolvedValue(metadata({ videoTrack: { id: 1, canDecode: async () => true } }));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBe("none of this video's frames is one this browser can start decoding from");
+  });
+
+  // The codec is the first reason: no frame decodes at all, wherever it starts.
+  it("gives the codec as the reason for a video this browser does not decode at all", async () => {
+    findings({ browserCannotStart: true });
+    loadMediabunnyMetadata.mockResolvedValue(
+      metadata({
+        videoTrack: { id: 1, canDecode: async () => false },
+        tracks: [{ ...metadata().tracks[0], codec: "hevc", codecInfo: { family: "H.265 / HEVC" } }],
+      }),
+    );
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.originalUndecodable).toBe("this browser cannot decode H.265 / HEVC");
+    expect(readPacketFindings.mock.calls[0][1]).toMatchObject({ browserDecodes: false });
+  });
+
+  it("reads nothing, and keeps the parse's frames, for a file without a video track mediabunny can read", async () => {
+    loadMediabunnyMetadata.mockResolvedValue(metadata({ videoTrack: null }));
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(readPacketFindings).not.toHaveBeenCalled();
+    expect(ffmpegDecodeStart).not.toHaveBeenCalled();
+    expect(state.frameTimesSec).toEqual([0, 0.5]);
+    expect(state.originalUndecodable).toBeNull();
+  });
+
+  // The audio a trim copies is the track ffmpeg copies by itself (see defaultAudioTrackId).
+  it("names the tracks a trim maps: the video the frames are read from, and the audio ffmpeg would pick", async () => {
+    const traks = [
+      { tkhd: { track_id: 4, flags: 3 }, mdia: { hdlr: { handler: "vide" } } },
+      { tkhd: { track_id: 5, flags: 2 }, mdia: { hdlr: { handler: "soun" } } },
+      { tkhd: { track_id: 6, flags: 3 }, mdia: { hdlr: { handler: "soun" } } },
+    ];
+    parseWithMp4Box.mockResolvedValue({
+      mp4boxFile: { moov: { traks } },
+      info: { videoTracks: [{ id: 4, timescale: 600 }] },
+    });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect([state.videoTrackId, state.audioTrackId]).toEqual([4, 6]);
+  });
+
+  it("forgets the frames and tracks with the file", async () => {
+    const traks = [{ tkhd: { track_id: 2, flags: 3 }, mdia: { hdlr: { handler: "soun" } } }];
+    parseWithMp4Box.mockResolvedValue({
+      mp4boxFile: { moov: { traks } },
+      info: { videoTracks: [{ id: 1, timescale: 600 }] },
+    });
+    const loader = initFileLoadingUi(els, { onLoaded });
+    await loader.loadFile(videoFile());
+    expect(state.audioTrackId).toBe(2);
+    els.resetBtn.click();
+    expect(state.frameTimesSec).toEqual([]);
+    expect(state.videoTrackId).toBeNull();
+    expect(state.audioTrackId).toBeNull();
+  });
+});
+
+// mediabunny counts a sync sample table from 1 whatever its first entry says, so on a table numbered
+// from 0 it finds no frame to start decoding from. It is handed the file with the table repaired (see
+// lib/stssRepair); ffmpeg, which reads such a table right, is handed the file as it is.
+describe("a sync sample table numbered from 0", () => {
+  /** A parse whose video track's table starts at byte 100 and counts from 0. */
+  function zeroBasedParse(): void {
+    const stss = { start: 100, hdr_size: 12, sample_numbers: [0, 30] };
+    const traks = [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stss } } } }];
+    parseWithMp4Box.mockResolvedValue({
+      mp4boxFile: { moov: { traks } },
+      info: { videoTracks: [{ id: 1, timescale: 600 }] },
+    });
+  }
+
+  it("has mediabunny read a local file with the table repaired, and keeps the file as it is", async () => {
+    zeroBasedParse();
+    const file = videoFile();
+    await initFileLoadingUi(els, { onLoaded }).loadFile(file);
+    const blob = (mediabunnyReader() as InstanceType<typeof BlobSource>).blob;
+    expect(blob).not.toBe(file);
+    expect(blob.size).toBe(file.size);
+    expect(state.file).toBe(file);
+  });
+
+  it("has mediabunny read a URL through a fetch that repairs the table", async () => {
+    zeroBasedParse();
+    fromUrl.mockImplementation((url: string) => {
+      const source = ChunkedSource.fromFile(videoFile("remote.mp4"));
+      source.kind = "url";
+      source.url = url;
+      source.file = null;
+      return Promise.resolve(source);
+    });
+    await initFileLoadingUi(els, { onLoaded }).loadUrl("https://example.org/remote.mp4");
+    const reader = mediabunnyReader() as InstanceType<typeof UrlSource>;
+    expect(reader.url).toBe("https://example.org/remote.mp4");
+    expect((reader.options as { fetchFn: unknown }).fetchFn).toBeTypeOf("function");
   });
 });
 

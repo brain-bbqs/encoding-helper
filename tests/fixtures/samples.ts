@@ -20,3 +20,14 @@ export function evenSamples(
     return sample(ctsSec, typeof sizeAt === "number" ? sizeAt : sizeAt(i, ctsSec), isSyncAt(i));
   });
 }
+
+/** The times of `count` frames at `fps`, the first at zero, in the order they are shown. */
+export function frameTimes(count: number, fps = 30): number[] {
+  return Array.from({ length: count }, (_, i) => i / fps);
+}
+
+/** `count` one-byte frames at 30 fps, decoded in the order they are shown and every one marked a
+ * keyframe, as a file with no sync sample table reads. */
+export function allSyncSamples(count: number): SampleInfo[] {
+  return frameTimes(count).map((t) => sample(t, 1, true));
+}

@@ -9,13 +9,13 @@
 
 import { errorMessage } from "@brain-bbqs/utils";
 import { fetchFile } from "@ffmpeg/util";
-import { buildCutArgs, buildFfmpegArgs } from "../lib/cliCommand";
+import { buildCutArgs, buildFfmpegArgs, buildTrimArgs } from "../lib/cliCommand";
 import { coreDecodeRefusal } from "../lib/coreCodecs";
 import { button, h } from "@brain-bbqs/ui";
 import { RunStopped, stopEncoderRun, throwIfStopped, type EncoderRun } from "../lib/encoderRun";
 import { parseFfmpegTimeSeconds, type FfmpegWorker } from "../lib/ffmpegEngine";
-import { drainWithPool, ffmpegPool, poolSizeFor } from "../lib/ffmpegPool";
-import { firstKeyframeFromZero, snapToKeyframe } from "../lib/mp4boxParser";
+import { drainWithPool, ffmpegPool, poolSizeFor, wholeFileCores } from "../lib/ffmpegPool";
+import { canCutStretches, stretchStart } from "../lib/mp4boxParser";
 import { extOf } from "../lib/save";
 import { windowsForRun } from "../lib/sizeEstimate";
 import { currentVideoInfo, sampledEncode, state, videoTrackInfo } from "../lib/state";
@@ -192,8 +192,8 @@ function inputNameFor(source: SourceBytes): string {
 
 /** The stretches the next run covers: the last run's where they still fit what the fields ask for
  * (see windowsForRun), each snapped to a keyframe so it can be cut out by copy. A file with no
- * keyframe to start one on (no keyframe table, or every keyframe before zero) keeps the unsnapped
- * starts, and the old whole-file trim is used. */
+ * keyframe to start one on (no keyframe table, or every keyframe before zero) has each snapped to a
+ * frame instead, which its trim out of the whole video starts on (see stretchStart). */
 export function runWindows(): SampleWindow[] {
   return windowsForRun(
     sampledEncode.sampled,
@@ -204,10 +204,10 @@ export function runWindows(): SampleWindow[] {
   );
 }
 
-/** Where a stretch asked to start at `seconds` starts once it is snapped to what the loaded file can
- * be cut at (see snapToKeyframe). */
+/** Where a stretch asked to start at `seconds` starts on the loaded file: the keyframe it is cut at,
+ * or the frame it is trimmed from (see stretchStart). */
 export function cutStart(seconds: number): number {
-  return snapToKeyframe(state.keyframeTimestampsSec, seconds);
+  return stretchStart(state, seconds);
 }
 
 /** Whether stretches can be cut out of the source ahead of encoding them. Needs a keyframe at or
@@ -217,7 +217,7 @@ export function cutStart(seconds: number): number {
  * changes the command its stretches are encoded with (see encodeSegment), so the measurement cache
  * asks it too. */
 export function canCutSnippets(): boolean {
-  return firstKeyframeFromZero(state.keyframeTimestampsSec) != null;
+  return canCutStretches(state);
 }
 
 /**
@@ -319,11 +319,12 @@ async function sourceForWindows(names: string[], cutter: FfmpegWorker): Promise<
 }
 
 /**
- * Encodes one already-cut stretch at `cliState` and hands back the result.
+ * Encodes one stretch at `cliState` and hands back the result.
  *
  * Shared by both tabs, so a matrix square and a single run are the same encode over the same
  * seconds. `input` is the stretch `window` cut out beforehand where the container allowed it
- * (`preCut`), and the whole video otherwise, in which case the trim is done here as it always was.
+ * (`preCut`), and the whole video otherwise, which the encode trims the stretch out of by its frames
+ * (see buildTrimArgs).
  */
 async function encodeSegment(
   cliState: CliState,
@@ -348,22 +349,18 @@ async function encodeSegment(
   // (see FfmpegArgsOptions.startVideoAtZero). Left where the cut put it, just after its audio, a gap
   // of half a frame or more was filled by repeating the first frame, which put every later one a
   // frame late, and a typed rate was counted from before the stretch's first frame. It also stops at
-  // the stretch's length (see FfmpegArgsOptions.stretchSeconds); a trim below carries its own.
-  const args = buildFfmpegArgs(cliState, info, input.name, outputName, {
-    startVideoAtZero: input.preCut,
-    stretchSeconds: input.preCut ? input.window.seconds : undefined,
-  });
+  // the stretch's length (see FfmpegArgsOptions.stretchSeconds). A trim out of the whole video does
+  // both as well, after dropping the frames ahead of the stretch.
+  const args = input.preCut
+    ? buildFfmpegArgs(cliState, info, input.name, outputName, {
+        startVideoAtZero: true,
+        stretchSeconds: input.window.seconds,
+      })
+    : buildTrimArgs(cliState, info, input.window, state, input.name, outputName);
   // The stretch's own seconds, cut or trimmed, rather than the Compare tab's Duration field: the
   // Reencode tab's stretch is a fixed length whatever the field says, and a bar measured against
   // the field stopped part-way and then jumped to full.
   const length = input.window.seconds;
-  if (!input.preCut) {
-    // Trim after -i (not before) so the cut is frame-accurate rather than snapped to the nearest
-    // preceding keyframe: the two sides need to show the same content, not just start "close
-    // enough". Only reached when the stretch could not be cut out beforehand.
-    const iIdx = args.indexOf("-i");
-    args.splice(iIdx + 2, 0, "-ss", String(input.window.startSeconds), "-t", String(input.window.seconds));
-  }
   worker.setHandlers((msg) => {
     logLine(ui.log, prefixed(worker, msg), "info");
     // Progress is taken from the status lines rather than from the core's own progress events,
@@ -383,8 +380,7 @@ async function encodeSegment(
  *
  * Where the container gives up a keyframe to start them on (see canCutSnippets), each stretch is cut
  * out once with a stream copy and every encode reads that instead of the whole video. Where it does
- * not, the whole video goes in and each encode trims it itself, which is what the tab did before any
- * of this.
+ * not, the whole video goes in and each encode trims its stretch out of it (see buildTrimArgs).
  */
 export async function prepareRun(
   run: EncoderRun,
@@ -527,7 +523,10 @@ export async function dropWholeFileInput(inputs: RunInputs | null): Promise<void
  * console empty through a download of tens of megabytes.
  */
 export function acquireWorkers(run: EncoderRun, taskCount: number, ui: RunUi): FfmpegWorker[] {
-  const workers = ffmpegPool(poolSizeFor(taskCount));
+  // With nothing to cut, every core is handed the whole video and holds it for the run (see
+  // wholeFileCores); cut stretches are a few hundred kilobytes a core.
+  const cap = canCutSnippets() ? Infinity : wholeFileCores(state.source?.size ?? 0);
+  const workers = ffmpegPool(Math.min(poolSizeFor(taskCount), cap));
   for (const worker of workers) {
     run.workers.add(worker);
     worker.setHandlers((msg) => logLine(ui.log, prefixed(worker, msg), "info"), null);

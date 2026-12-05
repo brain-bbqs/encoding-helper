@@ -10,6 +10,7 @@ import { errorMessage } from "@brain-bbqs/utils";
 import {
   buildCutArgs,
   buildFfmpegArgs,
+  buildTrimArgs,
   describeScale,
   encodedFileName,
   formatCliCommand,
@@ -432,18 +433,23 @@ async function fileChecksum(): Promise<string | null> {
  * to zero and stops it at the stretch's length (see canCutSnippets), so a square measured without
  * that is not read back for it. The cuts those stretches are copied out with are in it too: the
  * same stretches cut another way are other frames, so a square measured over an earlier cut is
- * measured again rather than read back. */
+ * measured again rather than read back. A file with nothing to cut has each stretch's trim out of the
+ * whole video instead, which names the frames it starts on (see buildTrimArgs): a square trimmed by
+ * time, as before frames were counted, or over other frames, is measured again. */
 function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
   const info = currentVideoInfo();
   if (!info) return null;
   const windows = matrixWindows();
-  const cut = canCutSnippets();
+  if (!canCutSnippets()) {
+    const trims = windows.flatMap((w) => buildTrimArgs(squareCli(cell), info, w, state, "in.mp4", "out.mp4"));
+    return measurementKey(checksum, trims, windows);
+  }
   // Every stretch of a sweep is the same length, so the first one's is all of theirs.
   const args = buildFfmpegArgs(squareCli(cell), info, undefined, undefined, {
-    startVideoAtZero: cut,
-    stretchSeconds: cut ? windows[0]?.seconds : undefined,
+    startVideoAtZero: true,
+    stretchSeconds: windows[0]?.seconds,
   });
-  const cuts = cut ? windows.flatMap((w) => buildCutArgs(w, state, "in.mp4", "cut.mp4")) : [];
+  const cuts = windows.flatMap((w) => buildCutArgs(w, state, "in.mp4", "cut.mp4"));
   return measurementKey(checksum, [...args, ...cuts], windows);
 }
 
@@ -954,12 +960,11 @@ function syncSegmentToMatrix(): void {
  * The stretches a square was measured over, at the seconds it was measured over.
  *
  * Those are the stretches' own for every square measured now (see segmentRun's encodeWindows), and
- * the factor below is 1. A square an earlier build remembered was measured over the length its
- * encode's file came to, which ran a frame or so past the stretches, and is still read back where its
- * commands have not changed since (a file with nothing to cut at, which is trimmed as it was then):
- * its stretches are stretched to that, keeping both halves of its ratio on equal terms. Shared with
- * the A/B window below the grid, so the square and the card it opens report the same saving rather
- * than two numbers a fraction of a percent apart.
+ * the factor below is 1. A square measured over the length its encode's file came to, as earlier
+ * builds measured one, which ran a frame or so past the stretches, has its stretches stretched to
+ * that, keeping both halves of its ratio on equal terms. Shared with the A/B window below the grid,
+ * so the square and the card it opens report the same saving rather than two numbers a fraction of a
+ * percent apart.
  */
 function matrixCellWindows(cell: MatrixCell): SampleWindow[] {
   const windows = matrixWindows();

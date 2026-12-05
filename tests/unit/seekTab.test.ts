@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { sample } from "../fixtures/samples";
 import { seekResult } from "../fixtures/seekResult";
 import { resetState, state } from "../../src/lib/state";
+import { BROWSER_CANNOT_START } from "../../src/lib/videoPackets";
 import { capArguments } from "./helpers/arguments";
 import { deferred, flush } from "./helpers/async";
 import { gridRows, gridValue } from "./helpers/grid";
@@ -794,11 +795,47 @@ describe("renderGopStructure", () => {
   // No GOP has a shortest or longest length, which a dash says and "0 / 0 frames" does not.
   it("reads an empty file as no GOPs, no histogram and no B-frames", () => {
     const panel = renderTab();
+    expect(gridValue(panel, "Keyframes")).toBe("–");
     expect(gridValue(panel, "Avg GOP")).toBe("–");
     expect(gridValue(panel, "Min / Max GOP")).toBe("–");
     expect(panel.querySelector(".badge")!.textContent).toBe("No B-frames");
     expect(panel.querySelector(".badge")!.className).toBe("badge good");
     expect(panel.querySelector(".hist")).toBeNull();
+  });
+
+  // A file whose keyframes are not marked, or marked wrongly (every frame a keyframe in a long-GOP
+  // stream), has its table emptied at load. The card says why rather than showing nothing to explain
+  // the dashes, in the histogram's place.
+  it("says why there are no GOPs to measure for a file whose keyframe table is empty", () => {
+    state.samples = Array.from({ length: 90 }, () => sample(0, 1));
+    const teach = renderTab().querySelectorAll(".teach");
+    expect(teach).toHaveLength(3);
+    expect(teach[0].textContent).toContain(
+      "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
+        "distances for the seeking test to report. Its decode times still show what a seek costs.",
+    );
+    // Right under the B-frames badge, where a file with GOPs has its histogram.
+    expect(teach[0].previousElementSibling?.querySelector(".badge")).not.toBeNull();
+  });
+
+  // The seeking test refuses to run where the load found this browser cannot decode the video (see
+  // runSeekTest), so there are no decode times to point to.
+  it("says nothing of decode times for a file whose keyframe table is empty and whose seeking test cannot run", () => {
+    state.samples = Array.from({ length: 90 }, () => sample(0, 1));
+    state.originalUndecodable = BROWSER_CANNOT_START;
+    const note = renderTab().querySelectorAll(".teach")[0].textContent;
+    expect(note).toContain(
+      "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
+        "distances for the seeking test to report.",
+    );
+    expect(note).not.toContain("decode times");
+  });
+
+  it("says nothing about unmarked keyframes for a file that has them", () => {
+    state.gopLengths = [30, 30, 30];
+    const teach = Array.from(renderTab().querySelectorAll(".teach")).map((t) => t.textContent ?? "");
+    expect(teach).toHaveLength(2);
+    expect(teach.some((t) => t.includes("does not mark its keyframes"))).toBe(false);
   });
 
   it("offers a hundred sampled timestamps to begin with, in steps of one from five to two hundred", () => {

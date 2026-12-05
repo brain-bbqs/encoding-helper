@@ -1,5 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { drainWithPool, ffmpegPool, MAX_POOL_WORKERS, poolSizeFor } from "../../src/lib/ffmpegPool";
+import {
+  drainWithPool,
+  ffmpegPool,
+  MAX_POOL_WORKERS,
+  poolSizeFor,
+  WHOLE_FILE_POOL_BYTES,
+  wholeFileCores,
+} from "../../src/lib/ffmpegPool";
 import { defaultFfmpegWorker, type FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { deferred, flush } from "./helpers/async";
 
@@ -27,6 +34,26 @@ describe("poolSizeFor", () => {
   it("still runs on a single-core machine, or one that will not say", () => {
     expect(poolSizeFor(10, 1)).toBe(1);
     expect(poolSizeFor(10, NaN)).toBe(1);
+  });
+});
+
+// Every core trimming a stretch out of the whole video holds its own copy of it, as long as the run
+// lasts: a 611 MB file took Chromium's renderer to 2.8 GB on one core and 4.7 GB on three.
+describe("wholeFileCores", () => {
+  const MB = 2 ** 20;
+
+  it("gives a whole video to as many cores as its copies fit in", () => {
+    expect(WHOLE_FILE_POOL_BYTES).toBe(512 * MB);
+    expect(wholeFileCores(100 * MB)).toBe(5);
+    expect(wholeFileCores(200 * MB)).toBe(2);
+  });
+
+  it("still gives one core a video too big for the budget", () => {
+    expect(wholeFileCores(611 * MB)).toBe(1);
+  });
+
+  it("puts no limit on a video of no known size", () => {
+    expect(wholeFileCores(0)).toBe(Infinity);
   });
 });
 

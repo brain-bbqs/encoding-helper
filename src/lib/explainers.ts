@@ -643,6 +643,18 @@ export function gopRunNote(gopsPerBar: number, lastRunShorter: boolean): string 
   return `Each bar covers ${lastRunShorter ? "up to " : ""}${gopsPerBar.toLocaleString()} consecutive GOPs and shows the longest.`;
 }
 
+/** In the GOP card in place of the histogram, for a file with no keyframe table: none marked, or the
+ * one that called every frame a keyframe emptied at load (see keyframesMislabelled). On the page only,
+ * as UNKNOWN_DURATION_NOTE is; the document's GOP rows say it with their dashes. The decode times are
+ * pointed to only where the seeking test can run, which it cannot on a video this browser cannot
+ * decode (see AppState.originalUndecodable). */
+export function keyframesUnmarkedNote(seekTestRuns: boolean): string {
+  const note =
+    "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
+    "distances for the seeking test to report.";
+  return seekTestRuns ? `${note} Its decode times still show what a seek costs.` : note;
+}
+
 /** What the seeking test measures, above its controls on the page. */
 export const SEEK_TEST_INTRO =
   "Samples N evenly-spaced timestamps across the video and measures how far back the nearest keyframe is, " +

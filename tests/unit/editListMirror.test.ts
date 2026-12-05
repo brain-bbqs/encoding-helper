@@ -9,9 +9,9 @@
 
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 import { describe, expect, it } from "vitest";
-import { ChunkedSource } from "../../src/lib/chunkedSource";
-import { extractSampleAnalysis, parseWithMp4Box } from "../../src/lib/mp4boxParser";
+import { extractSampleAnalysis } from "../../src/lib/mp4boxParser";
 import { COMPOSITION_DELAY_TICKS, FRAME_TICKS, type Mp4Edit, TIMESCALE, writeVideoMp4 } from "../fixtures/mp4Writer";
+import { mp4File, parseMp4 } from "./helpers/mp4Files";
 
 interface Times {
   /** Every frame's time, in presentation order. */
@@ -21,13 +21,9 @@ interface Times {
 
 const ascending = (a: number, b: number): number => a - b;
 
-function fileOf(bytes: Uint8Array<ArrayBuffer>): File {
-  return new File([bytes], "edited.mp4", { type: "video/mp4" });
-}
-
 /** The times the app reads off the file at load. */
 async function appTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
-  const { mp4boxFile, info } = await parseWithMp4Box(ChunkedSource.fromFile(fileOf(bytes)));
+  const { mp4boxFile, info } = await parseMp4(mp4File(bytes));
   const track = info.videoTracks[0];
   const analysis = extractSampleAnalysis(mp4boxFile, track.id, track.timescale);
   return {
@@ -38,7 +34,7 @@ async function appTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
 
 /** The times mediabunny gives the same file's packets, which the A/B window decodes by. */
 async function mediabunnyTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
-  const input = new Input({ source: new BlobSource(fileOf(bytes)), formats: ALL_FORMATS });
+  const input = new Input({ source: new BlobSource(mp4File(bytes)), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
   const frames: number[] = [];
   const keyframes: number[] = [];
