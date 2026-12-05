@@ -35,12 +35,13 @@ export function buildFixtureVideo(): string {
  * (its first GOP, three seconds) are in the moov's own sample table and the rest in moof boxes after
  * it. With `global_sidx` as well, ffmpeg inserts its sidx boxes ahead of the fragments once they are
  * written and leaves each moof pointing where its data was before that: short of it, so past the first
- * fragment nothing decodes. Returns its path.
+ * fragment nothing decodes. With `empty_moov` too, the first fragment is a moof like the rest, and
+ * nothing decodes at all. Returns its path.
  */
 export function buildFragmentedFixtureVideo(
-  movflags: "frag_keyframe" | "frag_keyframe+global_sidx" = "frag_keyframe",
+  movflags: "frag_keyframe" | "frag_keyframe+global_sidx" | "frag_keyframe+empty_moov+global_sidx" = "frag_keyframe",
 ): string {
-  return buildVideo(join(FIXTURE_DIR, `demo-reference-${movflags.replace("+", "-")}.mp4`), movflags);
+  return buildVideo(join(FIXTURE_DIR, `demo-reference-${movflags.replace(/\+/g, "-")}.mp4`), movflags);
 }
 
 /**

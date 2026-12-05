@@ -331,6 +331,12 @@ export interface AppState {
   keyframeSeekTimesSec: number[];
   /** Where the file stops being readable, which `duration` is cut short at (see SampleAnalysis). */
   unreadableFromSec: number | null;
+  /**
+   * How long mediabunny reads the file as running, frames past `unreadableFromSec` and all, where
+   * `duration` was cut short of it there; null where it was not. Figures about every frame and byte in
+   * the file, such as its bitrates, are taken over this.
+   */
+  wholeDuration: number | null;
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }

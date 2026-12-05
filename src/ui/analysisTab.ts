@@ -27,7 +27,7 @@ import {
   SEEK_SCATTER_CAPTION,
 } from "../lib/explainers";
 import { refuseStrayFileDrops } from "../lib/fileDrags";
-import { describeFrameRate, fmtDur, NO_VALUE } from "../lib/format";
+import { describeFrameRate, NO_VALUE } from "../lib/format";
 import { describeMetadataTag } from "../lib/metadataTagKb";
 import {
   bestReductionCell,
@@ -61,6 +61,7 @@ import {
   bitrateTimelineRows,
   codecLabel,
   declaredBitrateRow,
+  durationRow,
   flattenMetadataTags,
   hasCodedSize,
   METADATA_TAGS_TITLE,
@@ -105,7 +106,8 @@ function headlineFacts(): [string, string][] {
     facts.push(["Resolution", `${vt.codedWidth ?? "?"}×${vt.codedHeight ?? "?"}`]);
     if (vt.packetRate != null) facts.push(["Frame Rate", describeFrameRate(vt.packetRate)]);
   }
-  facts.push(["Duration", fmtDur(state.duration)], ["File Size", fmtBytes(state.source?.size)]);
+  // Worded as the overview words it, so a duration that is only the readable part says so here too.
+  facts.push(["Duration", durationRow().value], ["File Size", fmtBytes(state.source?.size)]);
   return facts;
 }
 

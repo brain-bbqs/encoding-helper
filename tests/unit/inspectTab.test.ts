@@ -538,7 +538,27 @@ describe("the overview and track cards", () => {
       info: true,
       sm: false,
     });
-    expect(overviewRows()[1].info).toContain("global_sidx");
+    expect(overviewRows()[1].info).toContain(
+      "<code>global_sidx</code> is among its <code>-movflags</code> but neither " +
+        "<code>default_base_moof</code> nor <code>omit_tfhd_offset</code> is",
+    );
+  });
+
+  // Every frame's size and time is in the file's tables, those past where it stops being readable
+  // included, and the file's bytes are all of them: over the readable seconds alone, the figures
+  // would be the whole file's bitrate run ten times as fast.
+  it("takes the overall bitrate and the bitrate card over the whole file where only part can be read", () => {
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    state.wholeDuration = 30;
+    const panel = document.createElement("div");
+    renderInspectHead(panel);
+    renderInspectTail(panel);
+    // 2,000,000 bytes over 30 s, and 600 frames of 1000 bytes over 30 s, evenly.
+    expect(gridValue(panel, "Overall Bitrate")).toBe("533 kbps");
+    expect(gridValue(panel, "Average")).toBe("160 kbps");
+    expect(gridValue(panel, "Peak Window")).toBe("160 kbps");
   });
 
   // A file whose header gives no duration has no rate to divide by, so the overview and the bitrate

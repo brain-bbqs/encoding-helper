@@ -387,6 +387,23 @@ describe("extractSampleAnalysis", () => {
       expect(unreadableFrom(file)).toBe(1200 / 600);
     });
 
+    // With empty_moov or delay_moov as well, ffmpeg writes no frame into the moov's own table, so the
+    // first fragment's first frame, a keyframe shown ahead of the B-frames decoded after it, is the
+    // first to point outside its mdat: nothing is shown before where the file stops being readable.
+    it("is the first frame shown where the first fragment's first frame points outside every mdat", () => {
+      const analysis = extractSampleAnalysis(
+        fileOfData([
+          { cts: 40, offset: 2950, moof_number: 1 },
+          { cts: 120, offset: 3050, moof_number: 1 },
+          { cts: 80, offset: 3150, moof_number: 1 },
+        ]),
+        1,
+        600,
+      );
+      expect(analysis.unreadableFromSec).toBe(40 / 600);
+      expect(analysis.samples.every((s) => s.ctsSec >= analysis.unreadableFromSec!)).toBe(true);
+    });
+
     it("counts a fragment's frame that runs on past the end of its mdat", () => {
       expect(unreadableFrom(fileOfData([{ cts: 600, offset: 3950, moof_number: 1 }]))).toBe(1);
     });

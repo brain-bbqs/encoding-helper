@@ -123,6 +123,16 @@ test.describe("dropping onto the page", () => {
     await expect(await samplePicker(page)).toHaveAttribute("aria-valuemax", "0.1");
   });
 
+  // With empty_moov as well, the first fragment is a moof like the rest and points at the wrong bytes
+  // too, so not one frame decodes: read as the part before them, the file would last no time at all.
+  test("refuses a fragmented file none of whose fragments point at their bytes, saying why", async ({ page }) => {
+    await page.goto("/");
+    const file = buildFragmentedFixtureVideo("frag_keyframe+empty_moov+global_sidx");
+    await dropOn(page, "#dropZone .drop-full > div:first-child", fileDrag(file));
+    await expect(page.locator("#errorMsg")).toHaveText(/^No frame of this file can be read: every fragment points/);
+    await expect(page.locator("#app")).toBeHidden();
+  });
+
   test("puts a link dropped on the URL box into the box", async ({ page }) => {
     const url = "https://example.org/dropped.mp4";
     await page.goto("/");

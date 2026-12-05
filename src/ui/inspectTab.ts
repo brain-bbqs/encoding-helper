@@ -98,19 +98,36 @@ export function overviewTitle(): string {
   return state.format ? `Video Container Overview: ${state.format}` : "Video Container Overview";
 }
 
+/**
+ * How long the whole file runs, frames past where it stops being readable and all (see
+ * AppState.wholeDuration): what figures about every one of its frames and bytes are taken over.
+ */
+function wholeFileSeconds(): number | null {
+  return state.wholeDuration ?? state.duration;
+}
+
 /** The whole file's bitrate, every byte of it over its running time, or null before a file is open. */
 function overallBitrate(): number | null {
-  return state.duration && state.source ? (state.source.size * 8) / state.duration : null;
+  const seconds = wholeFileSeconds();
+  return seconds && state.source ? (state.source.size * 8) / seconds : null;
+}
+
+/**
+ * The file's duration as the overview and the Full Analysis document's headline both state it: for a
+ * file whose later fragments point at the wrong bytes, only the part before them, and saying so (see
+ * SampleAnalysis).
+ */
+export function durationRow(): FactRow & { value: string } {
+  return state.unreadableFromSec == null
+    ? { label: "Duration", value: fmtDur(state.duration) }
+    : { label: "Duration", value: `${fmtDur(state.duration)} readable`, info: UNREADABLE_DURATION_INFO };
 }
 
 /** The overview card's figures, which the Full Analysis document states as well. */
 export function overviewRows(): FactRow[] {
   return [
     { label: "File Size", value: fmtBytes(state.source?.size) },
-    // Only the part of a file before the fragments that point at the wrong bytes (see SampleAnalysis).
-    state.unreadableFromSec == null
-      ? { label: "Duration", value: fmtDur(state.duration) }
-      : { label: "Duration", value: `${fmtDur(state.duration)} readable`, info: UNREADABLE_DURATION_INFO },
+    durationRow(),
     { label: "Overall Bitrate", value: fmtBits(overallBitrate()), info: OVERALL_BITRATE_INFO },
     { label: "MIME Type", value: state.mimeType || NO_VALUE, sm: true, info: MIME_TYPE_INFO },
   ];
@@ -213,7 +230,7 @@ export type BitrateShape =
   | { kind: "timeline"; timeline: BitrateTimeline };
 
 export function bitrateShape(): BitrateShape {
-  const duration = state.duration ?? 0;
+  const duration = wholeFileSeconds() ?? 0;
   const timeline = computeBitrateTimeline(state.samples, duration);
   if (!timeline) return { kind: "average", lacking: duration > 0 ? "frames" : "duration" };
   const declared = state.declaredVideoBitrate;
