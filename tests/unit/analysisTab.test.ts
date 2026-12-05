@@ -785,6 +785,19 @@ describe("renderAnalysisTab", () => {
     expect(markdown(el)).toContain("| Display Size | 640×360 |");
   });
 
+  // The headline states the duration as the overview does, readable part and all.
+  it("calls the duration of a file whose later fragments point at the wrong bytes readable in the headline", () => {
+    const el = panel();
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    state.wholeDuration = 30;
+    renderAnalysisTab(el);
+    const md = markdown(el);
+    expect(md).toContain("**Duration:** 3.000 s readable");
+    expect(md).toContain("| Duration | 3.000 s readable |");
+  });
+
   it("leaves the frame rate out of the headline when the file does not state one", () => {
     const el = panel();
     loadClip({ tracks: [{ ...VIDEO_TRACK, packetRate: null }] });

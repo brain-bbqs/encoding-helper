@@ -1,10 +1,16 @@
 # Changelog
 
-## 1.5.30
+## 1.5.31
 
 #### 🐛 Bug Fix
 
 - Side-by-Side samples no longer show stray frames past their end or lose their last frame, and size estimates now count exactly the frames encoded ([#107](https://github.com/brain-bbqs/encoding-helper/pull/107))
+
+## 1.5.30
+
+#### 🐛 Bug Fix
+
+- Fragmented MP4s that keep their first fragment in the moov (ffmpeg's frag_keyframe) now load and sample in full instead of as their first few seconds ([#108](https://github.com/brain-bbqs/encoding-helper/pull/108))
 
 ## 1.5.29
 

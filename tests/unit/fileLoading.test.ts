@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vite
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { infoIcon } from "../../src/lib/dom";
 import { resetState, state } from "../../src/lib/state";
+import type { SampleInfo } from "../../src/lib/types";
 import { getElements, type AppElements } from "../../src/ui/elements";
 import { initFileLoadingUi } from "../../src/ui/fileLoading";
 import { deferred, flush } from "./helpers/async";
@@ -30,19 +31,26 @@ const { BlobSource, UrlSource } = vi.hoisted(() => ({
 const disposedInputs = vi.hoisted((): unknown[] => []);
 /** When `hold` is set, the next load of mediabunny waits for it, standing in for a slow download. */
 const mediabunnyLoad = vi.hoisted((): { hold: Promise<void> | null } => ({ hold: null }));
+/** The frames the parsed sample table holds, and where it says they stop being readable, which a
+ * test can set. */
+const parsed = vi.hoisted((): { samples: SampleInfo[]; unreadableFromSec: number | null } => ({
+  samples: [],
+  unreadableFromSec: null,
+}));
 
 vi.mock("../../src/lib/mp4boxParser", () => ({
   parseWithMp4Box,
   extractBoxTree: () => [{ type: "moov", start: 0, size: 100, children: [] }],
   detectFaststart: () => true,
   extractSampleAnalysis: () => ({
-    samples: [{ size: 1, ctsSec: 0, is_sync: true }],
+    samples: parsed.samples,
     gopLengths: [1],
     hasBFrames: true,
     keyframeTimestampsSec: [0],
     // A table of its own, so which of the two is copied where shows.
     keyframeSeekTimesSec: [-0.25],
     decodeLagSec: 0.0625,
+    unreadableFromSec: parsed.unreadableFromSec,
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
@@ -119,6 +127,8 @@ beforeEach(() => {
   resetState();
   disposedInputs.length = 0;
   mediabunnyLoad.hold = null;
+  parsed.samples = [{ size: 1, ctsSec: 0, is_sync: true }];
+  parsed.unreadableFromSec = null;
   vi.clearAllMocks();
   parseWithMp4Box.mockResolvedValue({ mp4boxFile: {}, info: { videoTracks: [{ id: 1, timescale: 600 }] } });
   loadMediabunnyMetadata.mockResolvedValue(metadata());
@@ -141,6 +151,7 @@ describe("loading a file", () => {
     expect(mediabunnyReader()).toStrictEqual(new BlobSource(file));
     expect(state.format).toBe("MP4");
     expect(state.duration).toBe(30);
+    expect(state.wholeDuration).toBe(null);
     expect(state.fps).toBe(30);
     expect(state.faststart).toBe(true);
     expect(state.boxes).toHaveLength(1);
@@ -150,9 +161,46 @@ describe("loading a file", () => {
     expect(state.keyframeTimestampsSec).toEqual([0]);
     expect(state.keyframeSeekTimesSec).toEqual([-0.25]);
     expect(state.decodeLagSec).toBe(0.0625);
+    expect(state.unreadableFromSec).toBe(null);
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
     expect(els.app.style.display).toBe("block");
     expect(onLoaded).toHaveBeenCalledOnce();
+  });
+
+  // ffmpeg's `-movflags frag_keyframe+global_sidx` leaves every fragment after the first pointing at
+  // the wrong bytes. mediabunny reads them as frames all the same, 30 s of a file only 3 s of which
+  // decode; ended where they start, every tab samples, seeks and encodes within the 3 s that do.
+  it("ends the file where its frames stop being readable", async () => {
+    parsed.unreadableFromSec = 3;
+    const loader = initFileLoadingUi(els, { onLoaded });
+
+    await loader.loadFile(videoFile());
+
+    expect(state.duration).toBe(3);
+    expect(state.unreadableFromSec).toBe(3);
+    // Kept for the figures about every frame and byte in the file, which are taken over all of it.
+    expect(state.wholeDuration).toBe(30);
+  });
+
+  it("estimates a frame rate over the whole file where its frames stop being readable early", async () => {
+    parsed.unreadableFromSec = 3;
+    loadMediabunnyMetadata.mockResolvedValue(metadata({ fps: null }));
+    const loader = initFileLoadingUi(els, { onLoaded });
+
+    await loader.loadFile(videoFile());
+
+    // One sample across the thirty seconds it is one of, not the three that can be read.
+    expect(state.fps).toBeCloseTo(1 / 30, 5);
+  });
+
+  it("keeps mediabunny's duration where the frames stop being readable only after it", async () => {
+    parsed.unreadableFromSec = 40;
+    const loader = initFileLoadingUi(els, { onLoaded });
+
+    await loader.loadFile(videoFile());
+
+    expect(state.duration).toBe(30);
+    expect(state.wholeDuration).toBe(null);
   });
 
   it("shows no size for an empty file rather than a zero", async () => {
@@ -310,6 +358,37 @@ describe("when a load fails", () => {
     await loader.loadFile(videoFile());
 
     expect(els.errorMsg.textContent).toBe("No video track found in this file.");
+  });
+
+  // With empty_moov or delay_moov as well as global_sidx, ffmpeg puts no frame in the moov's own table:
+  // every frame is in a fragment pointing at the wrong bytes, and none of them decodes. mediabunny
+  // reads them as frames all the same, so ended where they stop being readable the file would read
+  // as no time at all, or less than a frame, or (copied from part-way in) less than none. Nor has a
+  // file whose readable frames are all shown before zero anything to show, every tab starting there.
+  describe.each([
+    { case: "its first frame, shown after zero", samples: [0.1, 1 / 15], unreadableFromSec: 1 / 15 },
+    { case: "its first frame, shown at zero", samples: [0, 1 / 30], unreadableFromSec: 0 },
+    { case: "its first frame, shown before zero", samples: [-1.3, -1.2], unreadableFromSec: -1.3 },
+    { case: "zero, its readable frames all being shown before it", samples: [-1, -0.5, 0], unreadableFromSec: 0 },
+  ])("refuses a file whose frames stop being readable at $case", ({ samples, unreadableFromSec }) => {
+    it("and says why, opening nothing in mediabunny", async () => {
+      vi.spyOn(console, "error").mockImplementation(() => {});
+      parsed.samples = samples.map((ctsSec) => ({ size: 1, ctsSec, is_sync: true }));
+      parsed.unreadableFromSec = unreadableFromSec;
+      const loader = initFileLoadingUi(els, { onLoaded });
+
+      await loader.loadFile(videoFile());
+
+      expect(els.errorMsg.textContent).toBe(
+        "No frame of this file can be read: every fragment points at the wrong bytes, as ffmpeg writes " +
+          "them when global_sidx is among its -movflags but neither default_base_moof nor omit_tfhd_offset is.",
+      );
+      expect(els.app.style.display).toBe("none");
+      expect(onLoaded).not.toHaveBeenCalled();
+      expect(loadMediabunnyMetadata).not.toHaveBeenCalled();
+      expect(state.source).toBe(null);
+      expect(state.duration).toBe(null);
+    });
   });
 
   it("clears the previous failure when the next load starts", async () => {
