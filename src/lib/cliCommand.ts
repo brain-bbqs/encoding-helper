@@ -155,9 +155,9 @@ export interface FfmpegArgsOptions {
    * audio keeps its timestamps, so it starts that much before the video: the A/B window draws video
    * alone, and the size is taken over the stretch's own seconds (see segmentRun's encodeWindows).
    *
-   * Only for the sampled encodes of cut stretches. The command shown and the whole-file encode run on
-   * the source itself, whose timestamps are its own, and a stretch trimmed out of the whole video has
-   * the trim rebase it.
+   * Only for the sampled encodes of stretches, cut or trimmed out of the whole video (see
+   * buildTrimArgs, whose first frame kept is not the file's). The command shown and the whole-file
+   * encode run on the source itself, whose timestamps are its own.
    */
   startVideoAtZero?: boolean;
   /**
