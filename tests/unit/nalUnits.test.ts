@@ -134,4 +134,9 @@ describe("decodeStartOf an HEVC frame", () => {
     expect(decodeStartOf(HEVC, frame([unit(24), unit(1)]))).toBeNull();
     expect(decodeStartOf(HEVC, frame([unit(32)]))).toBeNull();
   });
+
+  // An empty unit's type would read as 0, a trailing picture, which in HEVC cannot be started on.
+  it("passes over a unit of no bytes to the picture after it", () => {
+    expect(decodeStartOf(HEVC, Uint8Array.from([0, 0, 0, 0, ...frame([unit(19)])]))).toBe("clean");
+  });
 });

@@ -961,9 +961,10 @@ function syncSegmentToMatrix(): void {
  *
  * Those are the stretches' own for every square measured now (see segmentRun's encodeWindows), and
  * the factor below is 1. A square measured over the length its encode's file came to, as earlier
- * builds measured one, which ran a frame or so past the stretches, has its stretches stretched to that, keeping both halves of its ratio on equal terms. Shared with the A/B window
- * below the grid, so the square and the card it opens report the same saving rather than two numbers
- * a fraction of a percent apart.
+ * builds measured one, which ran a frame or so past the stretches, has its stretches stretched to
+ * that, keeping both halves of its ratio on equal terms. Shared with the A/B window below the grid,
+ * so the square and the card it opens report the same saving rather than two numbers a fraction of a
+ * percent apart.
  */
 function matrixCellWindows(cell: MatrixCell): SampleWindow[] {
   const windows = matrixWindows();

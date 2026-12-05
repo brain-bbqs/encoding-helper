@@ -7,18 +7,13 @@
 
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input, UrlSource, type Source } from "mediabunny";
 import { describe, expect, it, vi } from "vitest";
-import { ChunkedSource } from "../../src/lib/chunkedSource";
-import { parseWithMp4Box } from "../../src/lib/mp4boxParser";
 import { overlayPatch, patchedBlob, patchingFetch, type StssPatch, zeroBasedStssPatch } from "../../src/lib/stssRepair";
 import { writeVideoMp4 } from "../fixtures/mp4Writer";
-
-function fileOf(bytes: Uint8Array<ArrayBuffer>): File {
-  return new File([bytes], "v.mp4", { type: "video/mp4" });
-}
+import { mp4File, parseMp4 } from "./helpers/mp4Files";
 
 /** The repair the app builds from its own parse of `bytes`. */
 async function patchOf(bytes: Uint8Array<ArrayBuffer>): Promise<StssPatch | null> {
-  const { mp4boxFile, info } = await parseWithMp4Box(ChunkedSource.fromFile(fileOf(bytes)));
+  const { mp4boxFile, info } = await parseMp4(mp4File(bytes));
   return zeroBasedStssPatch(mp4boxFile, info.videoTracks[0].id);
 }
 
@@ -108,19 +103,19 @@ describe("the 0-based stss repair", () => {
   });
 
   it("is what mediabunny misreads without it", async () => {
-    const want = await keysOf(new BlobSource(fileOf(plain)));
+    const want = await keysOf(new BlobSource(mp4File(plain)));
     // Each group's first frame, shown two frames late with no edit list to take that off.
     expect(want.keys).toEqual([2 / 30, 11 / 30, 20 / 30]);
     expect(want.startable).toBe(true);
-    const unrepaired = await keysOf(new BlobSource(fileOf(zeroBased)));
+    const unrepaired = await keysOf(new BlobSource(mp4File(zeroBased)));
     expect(unrepaired.keys).not.toEqual(want.keys);
     expect(unrepaired.startable).toBe(false);
   });
 
   it("reaches mediabunny reading a local file", async () => {
     const patch = (await patchOf(zeroBased))!;
-    const got = await keysOf(new BlobSource(patchedBlob(fileOf(zeroBased), patch)));
-    expect(got).toEqual(await keysOf(new BlobSource(fileOf(plain))));
+    const got = await keysOf(new BlobSource(patchedBlob(mp4File(zeroBased), patch)));
+    expect(got).toEqual(await keysOf(new BlobSource(mp4File(plain))));
   });
 
   it.each([1, 3, 5, 7, 4096])(
@@ -130,7 +125,7 @@ describe("the 0-based stss repair", () => {
       const source = new UrlSource("https://example.test/v.mp4", {
         fetchFn: patchingFetch(patch, serve(zeroBased, chunk)),
       });
-      expect(await keysOf(source)).toEqual(await keysOf(new BlobSource(fileOf(plain))));
+      expect(await keysOf(source)).toEqual(await keysOf(new BlobSource(mp4File(plain))));
     },
   );
 
@@ -139,7 +134,7 @@ describe("the 0-based stss repair", () => {
     const source = new UrlSource("https://example.test/v.mp4", {
       fetchFn: patchingFetch(patch, serve(zeroBased, 7, { cap })),
     });
-    expect(await keysOf(source)).toEqual(await keysOf(new BlobSource(fileOf(plain))));
+    expect(await keysOf(source)).toEqual(await keysOf(new BlobSource(mp4File(plain))));
   });
 
   // A server that ignores the range sends the whole file from its first byte.
@@ -218,7 +213,7 @@ describe("the 0-based stss repair", () => {
       return new Response(body, { status: 206, headers: res.headers });
     };
     const got = await keysOf(new UrlSource("https://example.test/v.mp4", { fetchFn: perChunk }));
-    expect(got.keys).not.toEqual((await keysOf(new BlobSource(fileOf(plain)))).keys);
+    expect(got.keys).not.toEqual((await keysOf(new BlobSource(mp4File(plain)))).keys);
     expect(got.startable).toBe(false);
   });
 });

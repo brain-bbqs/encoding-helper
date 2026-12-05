@@ -5,10 +5,11 @@
 // work a pool exists for: N cores on N CPUs finish it in roughly a fraction N of the time.
 //
 // What it costs is memory. Each core compiles its own ~30 MB module and keeps its own heap and
-// filesystem, so the pool is small and deliberately leaves a CPU for the page itself. It is only
-// affordable at all because the stretches being encoded are cut out of the video beforehand (see
-// the snippet cutting in ui/segmentRun, which both encoding tabs run): handing every core its own
-// copy of a whole video would not be.
+// filesystem, so the pool is small and deliberately leaves a CPU for the page itself. Where the file
+// allows it, the stretches being encoded are cut out of the video beforehand (see the snippet cutting
+// in ui/segmentRun, which both encoding tabs run), a few hundred kilobytes a core. Where it does not,
+// each core is handed its own copy of the whole video, so it goes to only as many cores as
+// WHOLE_FILE_POOL_BYTES allows.
 //
 // Cores are kept between runs rather than built per run. Loading one is not free, and each carries
 // the cut stretches it has already been given, which is exactly what the next run over the same

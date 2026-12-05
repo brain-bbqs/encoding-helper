@@ -5,6 +5,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cutInputs } from "../fixtures/runInputs";
+import { frameTimes } from "../fixtures/samples";
 import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { abandonEncoderRun, claimEncoder, releaseEncoder, type EncoderRun } from "../../src/lib/encoderRun";
@@ -811,7 +812,7 @@ describe("encodeWindows", () => {
   // frame the A/B window pairs it with, whatever timestamps ffmpeg gives them (see buildTrimArgs);
   // the audio a copy keeps comes from a second reading of the file, seeked to the stretch.
   it("trims the whole video itself, frame by frame, when the stretches could not be cut out beforehand", async () => {
-    state.frameTimesSec = Array.from({ length: 600 }, (_, i) => i / 30);
+    state.frameTimesSec = frameTimes(600);
     state.videoTrackId = 1;
     state.audioTrackId = 2;
     const ui = controls();

@@ -2,6 +2,7 @@ import { mountHtml, readIndexHtml } from "@brain-bbqs/test-utils/vitest";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AV1_ENCODE_LOG, AV1_EXIT_REASON } from "../fixtures/ffmpegLogs";
+import { frameTimes } from "../fixtures/samples";
 import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
 import { buildCutArgs, buildFfmpegArgs, buildTrimArgs } from "../../src/lib/cliCommand";
@@ -1193,7 +1194,7 @@ describe("running the sweep", () => {
   it("trims a stretch out of the whole video by its frames at a ticked rate, its video moved to zero", async () => {
     loadClip();
     state.keyframeTimestampsSec = [];
-    state.frameTimesSec = Array.from({ length: 600 }, (_, i) => i / 30);
+    state.frameTimesSec = frameTimes(600);
     sweepOf(["ultrafast"]);
     sampledEncode.matrix.fpsFractions = [0.5];
     vi.spyOn(Math, "random").mockReturnValue(0);
@@ -1404,11 +1405,11 @@ describe("running the sweep", () => {
   // the cut started it half a frame or more after its audio, and trimmed a stretch of a file with no
   // keyframe table out of the whole video by time, a frame or two off; it remembered the square under
   // that command. Both are encoded otherwise now, so that square is measured again. One remembered
-  // under the trim by frames is read back, and only over the same frames: the frame list is in its
-  // key. A square measured now is projected over the stretches asked for; one remembered with the
-  // length its encode's file came to is projected over that, so both sides of its ratio still cover
-  // the same seconds.
-  const FRAMES = Array.from({ length: 600 }, (_, i) => i / 30);
+  // under the trim by frames is read back, and only where each stretch starts on the same frame: the
+  // frame it starts on is in its key. A square measured now is projected over the stretches asked
+  // for; one remembered with the length its encode's file came to is projected over that, so both
+  // sides of its ratio still cover the same seconds.
+  const FRAMES = frameTimes(600);
   it.each([
     { label: "cut, under the encode of a cut left where the cut put it", cut: true, remembered: "earlier" },
     { label: "trimmed, under the trim by time", cut: false, remembered: "earlier" },

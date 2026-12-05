@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { frameTimes } from "../fixtures/samples";
 import { BASE_CLI } from "../fixtures/state";
 import {
   buildCutArgs,
@@ -374,6 +375,12 @@ describe("buildCutArgs", () => {
   it("seeks to the stretch's own start when it is not one of the keyframes", () => {
     expect(seekAndLength({ startSeconds: 5, seconds: 2 }, [0, 10])).toEqual(["5", "2"]);
   });
+
+  // Half way between -0.3 and 0.1 + 0.2 comes out of the arithmetic as 2.8e-17, which String() writes
+  // in exponent form and ffmpeg refuses as a time.
+  it("writes a seek a hair off zero in a form ffmpeg reads", () => {
+    expect(seekAndLength({ startSeconds: 0, seconds: 2 }, [0, 0.3], [-0.3, 0.1 + 0.2])[0]).toBe("0.000000");
+  });
 });
 
 describe("ffmpegSeconds", () => {
@@ -394,7 +401,7 @@ describe("ffmpegSeconds", () => {
 
 describe("buildTrimArgs", () => {
   /** 20 s of 30 fps frames, and the tracks a trim maps: video 1, audio 2. */
-  const FRAMES = Array.from({ length: 600 }, (_, i) => i / 30);
+  const FRAMES = frameTimes(600);
   function timeline(over: Partial<TrimTimeline> = {}): TrimTimeline {
     return { frameTimesSec: FRAMES, videoTrackId: 1, audioTrackId: 2, ...over };
   }
@@ -523,6 +530,15 @@ describe("buildTrimArgs", () => {
       "settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
     );
     expect(args.filter((a) => a === "-t")).toHaveLength(1);
+    const nearZero = buildTrimArgs(
+      baseCli(),
+      info,
+      { startSeconds: 4e-16, seconds: 2 },
+      timeline({ frameTimesSec: [] }),
+      "a",
+      "b",
+    );
+    expect(nearZero.slice(3, 5)).toEqual(["-ss", "0.000000"]);
   });
 });
 
