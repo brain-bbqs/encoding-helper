@@ -9,11 +9,9 @@
 import * as mediabunny from "mediabunny";
 import { ALL_FORMATS, BlobSource, Input, type EncodedPacket } from "mediabunny";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ChunkedSource } from "../../src/lib/chunkedSource";
-import { extractSampleAnalysis, nalLayout, parseWithMp4Box } from "../../src/lib/mp4boxParser";
+import { extractSampleAnalysis, nalLayout } from "../../src/lib/mp4boxParser";
 import type { NalLayout } from "../../src/lib/nalUnits";
 import { patchedBlob, zeroBasedStssPatch } from "../../src/lib/stssRepair";
-import type { SampleInfo } from "../../src/lib/types";
 import {
   BROWSER_CANNOT_START,
   browserCannotStart,
@@ -25,6 +23,8 @@ import {
   START_SCAN_PACKETS,
 } from "../../src/lib/videoPackets";
 import { type Mp4Options, writeVideoMp4 } from "../fixtures/mp4Writer";
+import { allSyncSamples } from "../fixtures/samples";
+import { mp4File, parseMp4 } from "./helpers/mp4Files";
 
 /** Inputs opened by a test, released after it. */
 const opened: Input[] = [];
@@ -36,8 +36,8 @@ afterEach(() => {
  * packed, and a reader of its packets through mediabunny (over the repaired table where `repair`). */
 async function load(options: Mp4Options = {}, repair = false) {
   const bytes = writeVideoMp4(undefined, options);
-  const file = new File([bytes], "v.mp4", { type: "video/mp4" });
-  const { mp4boxFile, info } = await parseWithMp4Box(ChunkedSource.fromFile(file));
+  const file = mp4File(bytes);
+  const { mp4boxFile, info } = await parseMp4(file);
   const id = info.videoTracks[0].id;
   const patch = zeroBasedStssPatch(mp4boxFile, id);
   const input = new Input({
@@ -79,10 +79,6 @@ function fakeReader(
   };
   return { reader, shownAt };
 }
-
-/** `count` frames, every one marked a keyframe as a table without stss marks them. */
-const allSync = (count: number): SampleInfo[] =>
-  Array.from({ length: count }, (_, i) => ({ size: 1, ctsSec: i / 30, is_sync: true }));
 
 const AVC: NalLayout = { codec: "avc", lengthSize: 4 };
 
@@ -131,15 +127,15 @@ describe("keyframesMislabelled", () => {
 
   it("reads no packet for a table that marks some frames only, or a file of one frame", async () => {
     const { reader } = fakeReader(["delta"]);
-    const marked = allSync(30).map((s, i) => ({ ...s, is_sync: i % 10 === 0 }));
+    const marked = allSyncSamples(30).map((s, i) => ({ ...s, is_sync: i % 10 === 0 }));
     expect(await keyframesMislabelled(reader, marked, 1)).toBe(false);
-    expect(await keyframesMislabelled(reader, allSync(1), 1)).toBe(false);
+    expect(await keyframesMislabelled(reader, allSyncSamples(1), 1)).toBe(false);
     expect(reader.first).not.toHaveBeenCalled();
   });
 
   it("stops at the first delta among the first eight packets", async () => {
     const { reader, shownAt } = fakeReader(["key", "key", "delta", "delta"]);
-    expect(await keyframesMislabelled(reader, allSync(300), 10)).toBe(true);
+    expect(await keyframesMislabelled(reader, allSyncSamples(300), 10)).toBe(true);
     expect(reader.typeOf).toHaveBeenCalledTimes(3);
     expect(shownAt).toEqual([]);
   });
@@ -149,38 +145,38 @@ describe("keyframesMislabelled", () => {
   it("looks a third and two thirds of the way in when the first eight are all keyframes", async () => {
     const eight = new Array<"key">(10).fill("key");
     const late = fakeReader(eight, { at: (s) => (s > 15 ? "delta" : "key") });
-    expect(await keyframesMislabelled(late.reader, allSync(900), 30)).toBe(true);
+    expect(await keyframesMislabelled(late.reader, allSyncSamples(900), 30)).toBe(true);
     expect(late.shownAt).toEqual([10, 20]);
     expect(late.reader.typeOf).toHaveBeenCalledTimes(10);
 
     const early = fakeReader(eight, { at: () => "delta" });
-    expect(await keyframesMislabelled(early.reader, allSync(900), 30)).toBe(true);
+    expect(await keyframesMislabelled(early.reader, allSyncSamples(900), 30)).toBe(true);
     expect(early.shownAt).toEqual([10]);
 
     const intra = fakeReader(eight, { at: () => "key" });
-    expect(await keyframesMislabelled(intra.reader, allSync(900), 30)).toBe(false);
+    expect(await keyframesMislabelled(intra.reader, allSyncSamples(900), 30)).toBe(false);
     expect(intra.shownAt).toEqual([10, 20]);
   });
 
   it("passes over packets it cannot type, and times it finds no packet at", async () => {
     // AV1's show-existing frames, which mediabunny types as neither.
     const av1 = fakeReader(["key", null, "key", null, "key", null, "key", null, "key"], { at: () => null });
-    expect(await keyframesMislabelled(av1.reader, allSync(900), 30)).toBe(false);
+    expect(await keyframesMislabelled(av1.reader, allSyncSamples(900), 30)).toBe(false);
     const none = fakeReader(new Array<"key">(9).fill("key"));
-    expect(await keyframesMislabelled(none.reader, allSync(900), 30)).toBe(false);
+    expect(await keyframesMislabelled(none.reader, allSyncSamples(900), 30)).toBe(false);
     expect(none.shownAt).toEqual([10, 20]);
   });
 
   it("needs no further look when the first eight are every packet there is", async () => {
     const { reader, shownAt } = fakeReader(["key", "key", "key"]);
-    expect(await keyframesMislabelled(reader, allSync(3), 0.1)).toBe(false);
+    expect(await keyframesMislabelled(reader, allSyncSamples(3), 0.1)).toBe(false);
     expect(shownAt).toEqual([]);
   });
 
   it("keeps the table when the packets cannot be read", async () => {
     const { reader } = fakeReader(["key"]);
     reader.first = () => Promise.reject(new Error("read failed"));
-    expect(await keyframesMislabelled(reader, allSync(300), 10)).toBe(false);
+    expect(await keyframesMislabelled(reader, allSyncSamples(300), 10)).toBe(false);
   });
 });
 
@@ -196,6 +192,14 @@ describe("ffmpegDecodeStart", () => {
   it("starts on the first IDR of a file that starts part-way into a GOP", async () => {
     const { reader, layout } = await load({ skipFirst: 1 });
     expect(await ffmpegDecodeStart(reader, layout)).toEqual({ index: 8, open: false });
+  });
+
+  // x264's default GOP is 250 frames, so a recording begun just after an IDR has its next one there.
+  it("finds a start as far on as x264's default GOP", async () => {
+    const { reader } = fakeReader(new Array<"delta">(251).fill("delta"), {
+      data: [...new Array<Uint8Array>(250).fill(SLICE), IDR],
+    });
+    expect(await ffmpegDecodeStart(reader, AVC)).toEqual({ index: 250, open: false });
   });
 
   it("starts openly on a recovery point, where the frames shown before it are left out", async () => {
@@ -229,18 +233,23 @@ describe("ffmpegDecodeStart", () => {
 });
 
 describe("readPacketFindings", () => {
-  it("puts the three together", async () => {
-    const { samples, layout, reader } = await load({ noStss: true, skipFirst: 1 });
-    expect(await readPacketFindings(reader, { samples, layout, readableSeconds: 0.8, browserDecodes: true })).toEqual({
+  // Where ffmpeg's decoder starts is not among them: only a file trimmed rather than cut needs it, and
+  // on a recording begun part-way into a long GOP it is hundreds of packets away (see the load's
+  // readVideo).
+  it("puts the two checks together, and looks no further for a start than they read", async () => {
+    const { samples, reader } = await load({ noStss: true, skipFirst: 1 });
+    const next = vi.spyOn(reader, "next");
+    expect(await readPacketFindings(reader, { samples, readableSeconds: 0.8, browserDecodes: true })).toEqual({
       browserCannotStart: false,
       keyframesMislabelled: true,
-      decodeStart: { index: 8, open: false },
     });
+    // The keyframe check stops at the file's first packet, a delta; its first IDR is eight on.
+    expect(next).not.toHaveBeenCalled();
   });
 
   it("finds a start for the browser only for a video the browser decodes at all", async () => {
     const { reader } = fakeReader(["key"], { data: [IDR], startable: false });
-    const video = { samples: allSync(1), layout: AVC, readableSeconds: 1 };
+    const video = { samples: allSyncSamples(1), readableSeconds: 1 };
     expect((await readPacketFindings(reader, { ...video, browserDecodes: true })).browserCannotStart).toBe(true);
     expect((await readPacketFindings(reader, { ...video, browserDecodes: false })).browserCannotStart).toBe(false);
     expect(reader.firstStartable).toHaveBeenCalledOnce();

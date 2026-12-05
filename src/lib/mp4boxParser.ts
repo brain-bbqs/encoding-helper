@@ -218,7 +218,8 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
     decodeLagSec,
     unreadableFromSec,
     // As if the decoder starts on the first frame, which it does on any file that starts as an
-    // encoder writes one; the load reads the frames to see where it does (see lib/videoPackets).
+    // encoder writes one; for a file it trims, the load reads the frames to see where it does (see
+    // lib/videoPackets).
     frameTimesSec: framesDecodedFrom(samples, { index: 0, open: false }),
   };
 }

@@ -109,6 +109,7 @@ export interface SampleAnalysis {
    * zero included, from the first one it can start on (see framesDecodedFrom). A stretch with no
    * keyframe to cut it out at starts on one of these and is trimmed out of the whole video by its
    * place among them (see buildTrimArgs). Empty where two frames share a time, which leaves no place.
+   * Counted from the file's first frame where stretches are cut instead, which never use them.
    */
   frameTimesSec: number[];
 }

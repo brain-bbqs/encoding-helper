@@ -13,6 +13,7 @@ import { carriesFiles, refuseStrayFileDrops } from "../lib/fileDrags";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { loadMediabunnyMetadata } from "../lib/mediabunnyMeta";
 import {
+  canCutStretches,
   defaultAudioTrackId,
   detectFaststart,
   extractBoxTree,
@@ -28,7 +29,7 @@ import { isPickerDismissed } from "../lib/save";
 import { resetState, state, stateGeneration } from "../lib/state";
 import { patchedBlob, patchingFetch, type StssPatch, zeroBasedStssPatch } from "../lib/stssRepair";
 import type { MediabunnyMetadata, SampleAnalysis, SampleInfo } from "../lib/types";
-import { BROWSER_CANNOT_START, packetReader, readPacketFindings } from "../lib/videoPackets";
+import { BROWSER_CANNOT_START, ffmpegDecodeStart, packetReader, readPacketFindings } from "../lib/videoPackets";
 import type { Input, Source } from "mediabunny";
 import type { AppElements } from "./elements";
 
@@ -119,8 +120,13 @@ function mediabunnySource(
  * The parse's analysis as the video's own packets correct it (see lib/videoPackets), and why this
  * browser cannot show its frames, if it cannot. A table that calls every frame a keyframe in a stream
  * whose frames say otherwise is emptied, so its stretches are trimmed rather than cut at frames that
- * cannot be decoded on their own; the frames a trim counts start where ffmpeg's decoder does. Only
- * `readableSeconds` of the file are read, where it stops being readable.
+ * cannot be decoded on their own. The keyframe check looks no further into the file than
+ * `readableSeconds`, where it stops being readable.
+ *
+ * The frames a trim counts start where ffmpeg's decoder does, which is looked for only on a file that
+ * is trimmed: on a recording begun part-way into a long GOP that is hundreds of packets, tens of
+ * megabytes over a URL, for a count a file cut at its keyframes never uses. Such a file keeps the
+ * parse's count, from its first frame.
  */
 async function readVideo(
   mb: typeof import("mediabunny"),
@@ -131,18 +137,18 @@ async function readVideo(
 ): Promise<{ analysis: SampleAnalysis; undecodable: string | null }> {
   const codecReason = await undecodableReason(meta);
   if (!meta.videoTrack) return { analysis, undecodable: codecReason };
-  const findings = await readPacketFindings(packetReader(mb, meta.videoTrack), {
+  const reader = packetReader(mb, meta.videoTrack);
+  const findings = await readPacketFindings(reader, {
     samples: analysis.samples,
-    layout,
     readableSeconds,
     browserDecodes: codecReason == null,
   });
   const read = findings.keyframesMislabelled ? withoutKeyframes(analysis) : analysis;
-  return {
-    analysis: { ...read, frameTimesSec: framesDecodedFrom(read.samples, findings.decodeStart) },
-    // The codec first: no frame decodes at all, wherever it would start.
-    undecodable: codecReason ?? (findings.browserCannotStart ? BROWSER_CANNOT_START : null),
-  };
+  // The codec first: no frame decodes at all, wherever it would start.
+  const undecodable = codecReason ?? (findings.browserCannotStart ? BROWSER_CANNOT_START : null);
+  if (canCutStretches(read)) return { analysis: read, undecodable };
+  const start = await ffmpegDecodeStart(reader, layout);
+  return { analysis: { ...read, frameTimesSec: framesDecodedFrom(read.samples, start) }, undecodable };
 }
 
 /** What a load was asked to open: a File the reader picked or dropped, or a URL to fetch. */

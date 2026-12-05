@@ -1,7 +1,7 @@
 // What the load reads off the video's own packets, through mediabunny, beyond what the container's
 // tables say: whether this browser can start decoding anywhere, whether a table that calls every frame
-// a keyframe is telling the truth, and which frame ffmpeg's decoder starts on. Each is a few packets
-// on an ordinary file.
+// a keyframe is telling the truth, and, for a file trimmed rather than cut, which frame ffmpeg's
+// decoder starts on. Each is a few packets on an ordinary file.
 
 import type { EncodedPacket, InputVideoTrack } from "mediabunny";
 import { decodeStartOf, type NalLayout } from "./nalUnits";
@@ -133,25 +133,24 @@ export async function ffmpegDecodeStart(reader: PacketReader, layout: NalLayout 
   return FROM_FIRST;
 }
 
-/** What the load learns from the packets (see each check above). */
+/** What the load learns from the packets on every file (see each check above). */
 export interface PacketFindings {
   browserCannotStart: boolean;
   keyframesMislabelled: boolean;
-  decodeStart: DecodeStart;
 }
 
 /**
- * The three checks, over the video's frames as the sample table lists them, how they pack their NAL
- * units, and how far into the file they can be read. Whether this browser starts decoding anywhere is
- * asked only of a video it decodes at all, which has the codec as its reason otherwise.
+ * The two checks every load makes, over the video's frames as the sample table lists them and how far
+ * into the file they can be read. Whether this browser starts decoding anywhere is asked only of a
+ * video it decodes at all, which has the codec as its reason otherwise. Where ffmpeg's decoder starts
+ * is not among them: only a file trimmed rather than cut needs it (see the load's readVideo).
  */
 export async function readPacketFindings(
   reader: PacketReader,
-  video: { samples: SampleInfo[]; layout: NalLayout | null; readableSeconds: number; browserDecodes: boolean },
+  video: { samples: SampleInfo[]; readableSeconds: number; browserDecodes: boolean },
 ): Promise<PacketFindings> {
   return {
     browserCannotStart: video.browserDecodes && (await browserCannotStart(reader)),
     keyframesMislabelled: await keyframesMislabelled(reader, video.samples, video.readableSeconds),
-    decodeStart: await ffmpegDecodeStart(reader, video.layout),
   };
 }
