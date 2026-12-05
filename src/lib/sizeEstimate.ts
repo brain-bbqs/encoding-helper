@@ -279,9 +279,9 @@ export function currentSizeEstimate(): SizeEstimate | null {
   // of them too. Left as the shown stretch alone, a five-segment run measured five stretches of
   // output against one stretch of source and projected a file about five times too big.
   //
-  // The seconds are the measured output durations rather than the requested ones (a trim lands a
-  // frame either side of the length asked for, and the ratio is only fair if both halves cover the
-  // same seconds), which is what the run stored on each window.
+  // The seconds are the ones the run stored on each window: the stretches asked for, which its
+  // encodes stop at (see segmentRun's encodeWindows; compareTab's matrixCellWindows for a square an
+  // earlier build remembered), so both halves of the ratio cover the same seconds.
   return estimateForWindows(sampledEncode.windows, sampledEncode.encodedSize);
 }
 

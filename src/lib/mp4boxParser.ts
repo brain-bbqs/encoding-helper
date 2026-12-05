@@ -178,7 +178,13 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const decodeOrigin = edit ? info[Math.max(0, firstShown)].dts - delay : 0;
   const keyframeSeekTimesSec = keyframes.map((i) => (info[i].dts - decodeOrigin) / ts);
 
-  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec };
+  // Off the table as it is: an edit list moves a frame's decode time as it moves its composition
+  // time. A loop rather than Math.max(...), which runs out of stack on a long recording's table.
+  let decodeLagTicks = 0;
+  for (const s of info) decodeLagTicks = Math.max(decodeLagTicks, s.dts - s.cts);
+  const decodeLagSec = decodeLagTicks / ts;
+
+  return { samples, gopLengths, hasBFrames, keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec };
 }
 
 // Binary search: largest keyframe timestamp <= t (or null if t is before the first keyframe).

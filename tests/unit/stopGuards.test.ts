@@ -30,7 +30,6 @@ const ctl = vi.hoisted(
   () => ({ events: [], afterStop: false, phase: "", hold: null, download: null, seq: 0 }) as unknown as CoreControl,
 );
 const fetchHold = vi.hoisted(() => ({ promise: null as Promise<void> | null }));
-const measureHold = vi.hoisted(() => ({ promise: null as Promise<void> | null }));
 /** The byte every byte of a loaded file is, so what a core encoded can be traced back to its file. */
 const fileByte = vi.hoisted(() => new WeakMap<object, number>());
 const fetchFile = vi.hoisted(() =>
@@ -49,15 +48,6 @@ vi.mock("@ffmpeg/util", () => ({
   toBlobURL: () => (ctl.download ?? Promise.resolve()).then(() => "blob:core"),
   fetchFile,
 }));
-vi.mock("../../src/lib/mediabunny", () => {
-  class FakeInput {
-    computeDuration(): Promise<number> {
-      return (measureHold.promise ?? Promise.resolve()).then(() => 1.9);
-    }
-    dispose(): void {}
-  }
-  return { ensureMediabunny: () => Promise.resolve({ Input: FakeInput, BlobSource: class {}, ALL_FORMATS: [] }) };
-});
 vi.mock("../../src/lib/save", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/lib/save")>()),
   pickSaveTarget: () => Promise.resolve({ kind: "buffer" }),
@@ -163,7 +153,6 @@ beforeEach(() => {
   ctl.hold = null;
   ctl.download = null;
   fetchHold.promise = null;
-  measureHold.promise = null;
   fetchFile.mockClear();
   downloadBlob.mockClear();
   ui = controls();
@@ -389,19 +378,19 @@ describe("encodeSegment: a second core handed its input when it takes its first 
     expect(staleCalls()).toEqual([]);
   });
 
-  it("starts no next stretch when Stop lands while the last one's length is measured", async () => {
+  // The output's delete swallows the core's rejection, so the stretch comes back encoded: the check
+  // before the next one is taken is what keeps it from starting.
+  it("starts no next stretch when Stop lands while the last one's output is deleted", async () => {
     loadClip({ keyframes: false });
     const workers = acquireWorkers(run, 1, ui);
     await workers[0].load();
     const inputs = await prepareRun(run, WINDOWS, workers, ui);
-    const measuring = deferred<void>();
-    measureHold.promise = measuring.promise;
+    const release = holdFirst((kind, _core, path) => kind === "deleteFile" && path.startsWith("et_out"));
     const done = outcome(encodeWindows(run, cli, inputs, workers, ui, () => {}));
-    await until(() => seen("exec", /et_out/) && ctl.events.filter((e) => e.kind === "deleteFile").length >= 1);
-    await settle();
+    await until(() => seen("deleteFile", /^et_out/));
 
     stopNow();
-    measuring.resolve();
+    release();
 
     expect(await done).toBe("Stopped");
     expect(staleCalls()).toEqual([]);

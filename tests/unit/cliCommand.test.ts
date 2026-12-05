@@ -12,6 +12,7 @@ import {
   samplingLeadSeconds,
   scaledDimensions,
   scaleFilter,
+  type CutTimeline,
 } from "../../src/lib/cliCommand";
 import type { CliState, VideoInfo } from "../../src/lib/types";
 
@@ -205,6 +206,28 @@ describe("buildFfmpegArgs", () => {
     );
   });
 
+  // The cut holds frames shown after the stretch's end (the P-frame a B-frame file decodes ahead of
+  // the B-frames before it, and whatever a decode lag ran it on by); an encode at a constant rate
+  // filled the frames missing among them with repeats, which the A/B window played past the stretch.
+  it("stops a cut stretch's encode at the stretch's length, right after its filters", () => {
+    const args = buildFfmpegArgs(baseCli({ fps: 25 }), info, "snip.mp4", "out.mp4", {
+      startVideoAtZero: true,
+      stretchSeconds: 2,
+    });
+    expect(args.slice(args.indexOf("-vf") + 2, args.indexOf("-vf") + 4)).toEqual(["-t", "2"]);
+    expect(args.filter((a) => a === "-t")).toHaveLength(1);
+    expect(args.at(-1)).toBe("out.mp4");
+  });
+
+  // The command shown and the whole-file encode run to the end of the source, and a stretch trimmed
+  // out of the whole video carries its own -t (see segmentRun's encodeSegment).
+  it.each([
+    { label: "none given", options: undefined },
+    { label: "the video moved to zero alone", options: { startVideoAtZero: true } },
+  ])("leaves the encode's length alone otherwise ($label)", ({ options }) => {
+    expect(buildFfmpegArgs(baseCli(), info, "in.mp4", "out.mp4", options)).not.toContain("-t");
+  });
+
   it("starts the video at zero even when nothing else filters it", () => {
     const args = buildFfmpegArgs(baseCli({ pad: false }), info, "snip.mp4", "out.mp4", { startVideoAtZero: true });
     expect(args[args.indexOf("-vf") + 1]).toBe("setpts=PTS-STARTPTS");
@@ -240,20 +263,27 @@ describe("buildFfmpegArgs", () => {
 });
 
 describe("buildCutArgs", () => {
+  /** The file's keyframes as the cut reads them: where each is shown, the times ffmpeg's seek finds
+   * them by (their own unless given), and how much later than it is shown a frame can be decoded. */
+  function timeline(keyframes: number[], seekTimes = keyframes, decodeLagSec = 0): CutTimeline {
+    return { keyframeTimestampsSec: keyframes, keyframeSeekTimesSec: seekTimes, decodeLagSec };
+  }
+
   /** Where the cut of `window` seeks to and how long it runs for, given the file's keyframes and the
    * times ffmpeg's seek finds them by, which are the keyframes' own unless given. */
   function seekAndLength(
     window: { startSeconds: number; seconds: number },
     keyframes: number[],
     seekTimes = keyframes,
+    decodeLagSec = 0,
   ): string[] {
-    const args = buildCutArgs(window, keyframes, seekTimes, "in.mp4", "cut.mp4");
+    const args = buildCutArgs(window, timeline(keyframes, seekTimes, decodeLagSec), "in.mp4", "cut.mp4");
     return [args[args.indexOf("-ss") + 1], args[args.indexOf("-t") + 1]];
   }
 
   it("copies the stretch out without decoding it, seeking ahead of the input on the file's own clock", () => {
     const keyframes = [0, 2, 4, 6, 8, 10];
-    expect(buildCutArgs({ startSeconds: 6, seconds: 2 }, keyframes, keyframes, "in.mp4", "cut.mp4")).toEqual([
+    expect(buildCutArgs({ startSeconds: 6, seconds: 2 }, timeline(keyframes), "in.mp4", "cut.mp4")).toEqual([
       "-y",
       "-seek_timestamp",
       "1",
@@ -296,6 +326,16 @@ describe("buildCutArgs", () => {
     expect(seekAndLength({ startSeconds: 0.0667, seconds: 2 }, [0.0667, 2.0667, 2.1667], [0, 2, 2.1])).toEqual([
       "1",
       "1.0667",
+    ]);
+  });
+
+  // A fragmented file written with negative composition offsets decodes some frames after they are
+  // shown, and a stream copy stops at the first packet decoded at or after its end: ended at the
+  // stretch's end, the cut lost the frame shown last inside it. The seek stays where it was.
+  it("runs the cut on past the stretch's end by how much later than it is shown a frame is decoded", () => {
+    expect(seekAndLength({ startSeconds: 6, seconds: 2 }, [0, 2, 4, 6, 8, 10], undefined, 2 / 30)).toEqual([
+      "7",
+      String(8 + 2 / 30 - 7),
     ]);
   });
 

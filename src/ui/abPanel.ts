@@ -86,8 +86,9 @@ export async function loadEncodedIntoAB(
           "This browser will not decode the encode that was just made, so it cannot be shown side by side.",
         );
       }
-      // Two lengths: the file's, which is its longest track's and is what a run measures its windows
-      // by, and the video track's own, which is what there is to draw (see AbSegment.videoSeconds).
+      // Two lengths: the file's, which is its longest track's and stands in for the stretch's own only
+      // where the run passed no window for it, and the video track's own, which is what there is to
+      // draw (see AbSegment.videoSeconds).
       // And the rate its frames start at, counted off its own packets (see AbSegment.frameSeconds):
       // stats that will not read are no reason to refuse the comparison, since the run's rate and
       // the source's are guesses at it to fall back on.

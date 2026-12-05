@@ -15,7 +15,6 @@ import { button, h } from "@brain-bbqs/ui";
 import { RunStopped, stopEncoderRun, throwIfStopped, type EncoderRun } from "../lib/encoderRun";
 import { parseFfmpegTimeSeconds, type FfmpegWorker } from "../lib/ffmpegEngine";
 import { drainWithPool, ffmpegPool, poolSizeFor } from "../lib/ffmpegPool";
-import { ensureMediabunny } from "../lib/mediabunny";
 import { firstKeyframeFromZero, snapToKeyframe } from "../lib/mp4boxParser";
 import { extOf } from "../lib/save";
 import { windowsForRun } from "../lib/sizeEstimate";
@@ -298,7 +297,7 @@ async function cutSnippets(
       if (cutter.has(name)) continue;
       ui.note.textContent = "Cutting the sampled video out of the source…";
       await cutter.ensureInput(inputName, source.data);
-      const args = buildCutArgs(window, state.keyframeTimestampsSec, state.keyframeSeekTimesSec, inputName, name);
+      const args = buildCutArgs(window, state, inputName, name);
       cutter.setHandlers((msg) => logLine(ui.log, msg, "info"), null);
       logLine(ui.log, "$ ffmpeg " + args.join(" "), "success");
       await cutter.runToFile(args, name);
@@ -348,8 +347,12 @@ async function encodeSegment(
   // A cut stretch's video is moved back to start at zero, where the window says the stretch starts
   // (see FfmpegArgsOptions.startVideoAtZero). Left where the cut put it, just after its audio, a gap
   // of half a frame or more was filled by repeating the first frame, which put every later one a
-  // frame late, and a typed rate was counted from before the stretch's first frame.
-  const args = buildFfmpegArgs(cliState, info, input.name, outputName, { startVideoAtZero: input.preCut });
+  // frame late, and a typed rate was counted from before the stretch's first frame. It also stops at
+  // the stretch's length (see FfmpegArgsOptions.stretchSeconds); a trim below carries its own.
+  const args = buildFfmpegArgs(cliState, info, input.name, outputName, {
+    startVideoAtZero: input.preCut,
+    stretchSeconds: input.preCut ? input.window.seconds : undefined,
+  });
   // The stretch's own seconds, cut or trimmed, rather than the Compare tab's Duration field: the
   // Reencode tab's stretch is a fixed length whatever the field says, and a bar measured against
   // the field stopped part-way and then jumped to full.
@@ -441,6 +444,11 @@ export interface RunInputs {
  * spread of the file the projection was taken over rather than whichever stretch happened to be
  * first.
  *
+ * `measured` is the stretches the projection is taken over: the ones asked for, which each encode
+ * holds whether it was cut (it stops there) or trimmed. The length of an encode's file ran past them
+ * by the copied audio's last packet, about a frame, and the source side of the ratio then counted the
+ * frame after each stretch too: on a file with a keyframe a second, the largest frame there is.
+ *
  * Given more than one core, the stretches encode side by side on them. A sweep hands one core in,
  * since its cores are already busy with the other squares.
  */
@@ -456,7 +464,6 @@ export async function encodeWindows(
   // Indexed rather than pushed, since the cores finish in whatever order they finish: the A/B
   // window plays the stretches in the order they were sampled, not the order they came back in.
   const blobs = new Array<Blob | null>(windows.length).fill(null);
-  const measured = new Array<SampleWindow | null>(windows.length).fill(null);
   const fractions = new Array<number>(windows.length).fill(0);
   const report = (): void => onProgress(fractions.reduce((sum, f) => sum + f, 0) / windows.length);
 
@@ -477,44 +484,19 @@ export async function encodeWindows(
       fractions[index] = 1;
       report();
       blobs[index] = blob;
-      let seconds = window.seconds;
-      try {
-        const measuredSeconds = await segmentDuration(blob);
-        if (measuredSeconds > 0) seconds = measuredSeconds;
-      } catch {
-        // The projection falls back to the requested length; the encode itself is still good.
-      }
-      measured[index] = { startSeconds: window.startSeconds, seconds };
     },
     () => run.stopped,
   );
 
   throwIfStopped(run);
-  if (!blobs.length || !allFilled(blobs) || !allFilled(measured)) throw new Error("No segment of video to encode");
-  return { blobs, bytes: blobs.reduce((sum, b) => sum + b.size, 0), measured };
+  if (!blobs.length || !allFilled(blobs)) throw new Error("No segment of video to encode");
+  return { blobs, bytes: blobs.reduce((sum, b) => sum + b.size, 0), measured: windows };
 }
 
 /** Whether every slot of a list filled in by index was filled. A drain that ran to the end with no
  * stop fills every one, so this narrows the type rather than catching a run that came back short. */
 function allFilled<T>(list: (T | null)[]): list is T[] {
   return list.every((item) => item != null);
-}
-
-/**
- * The encoded segment's own playback length, which the size projection is taken over.
- *
- * Disposed on the way out: a default sweep measures 120 of these, and an Input left open holds the
- * blob and whatever the browser gave it to read the blob with. Leaked by the hundred, the browser
- * eventually refuses to decode anything at all.
- */
-async function segmentDuration(blob: Blob): Promise<number> {
-  const mb = await ensureMediabunny();
-  const input = new mb.Input({ source: new mb.BlobSource(blob), formats: mb.ALL_FORMATS });
-  try {
-    return await input.computeDuration();
-  } finally {
-    input.dispose();
-  }
 }
 
 /**

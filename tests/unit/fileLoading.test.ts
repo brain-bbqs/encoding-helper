@@ -42,6 +42,7 @@ vi.mock("../../src/lib/mp4boxParser", () => ({
     keyframeTimestampsSec: [0],
     // A table of its own, so which of the two is copied where shows.
     keyframeSeekTimesSec: [-0.25],
+    decodeLagSec: 0.0625,
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
@@ -148,6 +149,7 @@ describe("loading a file", () => {
     expect(state.hasBFrames).toBe(true);
     expect(state.keyframeTimestampsSec).toEqual([0]);
     expect(state.keyframeSeekTimesSec).toEqual([-0.25]);
+    expect(state.decodeLagSec).toBe(0.0625);
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
     expect(els.app.style.display).toBe("block");
     expect(onLoaded).toHaveBeenCalledOnce();
