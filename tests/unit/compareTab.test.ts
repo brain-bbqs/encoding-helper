@@ -131,6 +131,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     hasBFrames: false,
     keyframeTimestampsSec: Array.from({ length: 10 }, (_, i) => i * 2),
     keyframeSeekTimesSec: Array.from({ length: 10 }, (_, i) => i * 2),
+    unreadableFromSec: null,
   }),
   extractDeclaredBitrate: () => null,
 }));
@@ -155,11 +156,12 @@ const { renderEncodeTab } = await import("../../src/ui/encodeTab");
 const { initFileLoadingUi } = await import("../../src/ui/fileLoading");
 const { getElements } = await import("../../src/ui/elements");
 
-/** The tab, rendered over one loaded 20-second file. The panel goes into the document because the
- * tab reaches for its fields by class, the way the app's own panels are already in the page. */
-function renderTab(): HTMLElement {
+/** The tab, rendered over one loaded file, 20 seconds long unless `duration` says otherwise. The panel
+ * goes into the document because the tab reaches for its fields by class, the way the app's own
+ * panels are already in the page. */
+function renderTab(duration = 20): HTMLElement {
   state.tracks = [VIDEO_TRACK];
-  state.duration = 20;
+  state.duration = duration;
   const panel = document.createElement("div");
   document.body.append(panel);
   renderCompareTab(panel);
@@ -1303,6 +1305,46 @@ describe("running the sweep", () => {
 
     expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 2, seconds: 2 }]);
     expect(cuts()[0].slice(0, 5)).toEqual(["-y", "-seek_timestamp", "1", "-ss", "3"]);
+  });
+
+  // mediabunny before 1.66 read an MP4 that keeps its first fragment in the moov as that fragment
+  // alone, a few seconds where three two-second stretches did not fit and one was drawn. Read in
+  // full, the file has room for all three, so they are drawn afresh rather than that one taken up.
+  it("draws the stretches afresh where an earlier build remembered fewer than the file has room for", async () => {
+    loadClip();
+    sweepOf(["ultrafast"], 3);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 3, [{ startSeconds: 0, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([
+      { startSeconds: 0, seconds: 2 },
+      { startSeconds: 6, seconds: 2 },
+      { startSeconds: 12, seconds: 2 },
+    ]);
+  });
+
+  // A file too short for the stretches asked has room for fewer, so an earlier run of it drew as many
+  // as it had room for. Checked against the file as long as it reads, those still answer the question
+  // and are taken up again, which they would not be against the length the stretches were asked for.
+  it("takes up the fewer stretches an earlier run drew from a file too short for as many as asked", async () => {
+    loadClip();
+    state.keyframeTimestampsSec = [0, 1, 2];
+    sweepOf(["ultrafast"], 3);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 3, [{ startSeconds: 1, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab(3);
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    // A fresh draw would have started at zero.
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 1, seconds: 2 }]);
   });
 
   // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it

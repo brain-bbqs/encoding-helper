@@ -21,6 +21,7 @@ import {
 } from "../lib/mp4boxParser";
 import { isPickerDismissed } from "../lib/save";
 import { resetState, state, stateGeneration } from "../lib/state";
+import type { SampleInfo } from "../lib/types";
 import type { Input } from "mediabunny";
 import type { AppElements } from "./elements";
 
@@ -55,9 +56,20 @@ function showMiniLoaded(els: AppElements, name: string, size: number): void {
   els.miniSize.textContent = size ? `(${fmtBytes(size)})` : "";
 }
 
-function estimateFpsFromSamples(): number | null {
-  if (!state.samples.length || state.duration == null || state.duration <= 0) return null;
-  return state.samples.length / state.duration;
+/** The sample table's frames over the `seconds` the whole file runs for, or null without either. */
+function estimateFpsFromSamples(seconds: number | null): number | null {
+  if (!state.samples.length || seconds == null || seconds <= 0) return null;
+  return state.samples.length / seconds;
+}
+
+/**
+ * Whether a file whose frames stop being readable at `unreadableFromSec` has none to show before that:
+ * every frame is shown from there on, as when ffmpeg writes no frame into the moov's own table and
+ * every fragment points at the wrong bytes (see SampleAnalysis), or the readable ones are all shown
+ * before zero, where every tab starts. Ended there, such a file would last no time, or less than none.
+ */
+function nothingReadable(samples: SampleInfo[], unreadableFromSec: number): boolean {
+  return unreadableFromSec <= 0 || !samples.some((s) => s.ctsSec < unreadableFromSec);
 }
 
 /** What a load was asked to open: a File the reader picked or dropped, or a URL to fetch. */
@@ -108,6 +120,13 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     const videoTrackId = info.videoTracks[0].id;
     const timescale = info.videoTracks[0].timescale;
     const analysis = extractSampleAnalysis(mp4boxFile, videoTrackId, timescale);
+    const unreadableFrom = analysis.unreadableFromSec;
+    if (unreadableFrom != null && nothingReadable(analysis.samples, unreadableFrom)) {
+      throw new Error(
+        "No frame of this file can be read: every fragment points at the wrong bytes, as ffmpeg writes " +
+          "them when global_sidx is among its -movflags but neither default_base_moof nor omit_tfhd_offset is.",
+      );
+    }
     const declaredVideoBitrate = extractDeclaredBitrate(mp4boxFile, videoTrackId);
 
     setLoadingUi(els, "Reading metadata (mediabunny)…");
@@ -131,14 +150,20 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.hasBFrames = analysis.hasBFrames;
     state.keyframeTimestampsSec = analysis.keyframeTimestampsSec;
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
+    state.unreadableFromSec = analysis.unreadableFromSec;
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
     state.format = meta.format;
     state.mimeType = meta.mimeType;
-    state.duration = meta.duration;
+    // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
+    // mediabunny counts the frames after it, which no reader decodes. It is past zero and has a frame
+    // shown before it (see nothingReadable), so what is left is more than no time.
+    const cut = unreadableFrom != null && unreadableFrom < meta.duration;
+    state.duration = cut ? unreadableFrom : meta.duration;
+    state.wholeDuration = cut ? meta.duration : null;
     state.tags = meta.tags;
     state.tracks = meta.tracks;
-    state.fps = meta.fps || estimateFpsFromSamples();
+    state.fps = meta.fps || estimateFpsFromSamples(meta.duration);
 
     // Hidden again, not only at the start: the previous file's tabs stay up while this one loads,
     // and a seeking run started there fails into this slot once it finds the state emptied.

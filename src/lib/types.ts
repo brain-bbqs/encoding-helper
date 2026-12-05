@@ -88,6 +88,12 @@ export interface SampleAnalysis {
    * which a seek has to be past to start on the keyframe (see buildCutArgs).
    */
   keyframeSeekTimesSec: number[];
+  /**
+   * When the earliest frame shown from a fragment whose bytes are not where its moof says is shown,
+   * or null when every fragment's are: no reader decodes the file from there on (see
+   * extractSampleAnalysis).
+   */
+  unreadableFromSec: number | null;
 }
 
 /** A flattened, serializable node in the MP4 box/atom tree. */
@@ -323,6 +329,14 @@ export interface AppState {
   hasBFrames: boolean;
   keyframeTimestampsSec: number[];
   keyframeSeekTimesSec: number[];
+  /** Where the file stops being readable, which `duration` is cut short at (see SampleAnalysis). */
+  unreadableFromSec: number | null;
+  /**
+   * How long mediabunny reads the file as running, frames past `unreadableFromSec` and all, where
+   * `duration` was cut short of it there; null where it was not. Figures about every frame and byte in
+   * the file, such as its bitrates, are taken over this.
+   */
+  wholeDuration: number | null;
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }
