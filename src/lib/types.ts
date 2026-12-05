@@ -89,6 +89,15 @@ export interface SampleAnalysis {
    */
   keyframeSeekTimesSec: number[];
   /**
+   * How much later than it is shown a frame of the file can be decoded, in seconds: its largest
+   * negative composition offset, and 0 for a file with none. Offsets that are never negative, as
+   * x264's B-frames have them, decode every frame no later than it is shown; a fragmented file written
+   * with negative offsets decodes some of them after. ffmpeg's -t on a stream copy ends at a decode
+   * time, so a cut that has to hold every frame shown before an instant runs this much past it (see
+   * buildCutArgs).
+   */
+  decodeLagSec: number;
+  /**
    * When the earliest frame shown from a fragment whose bytes are not where its moof says is shown,
    * or null when every fragment's are: no reader decodes the file from there on (see
    * extractSampleAnalysis).
@@ -182,7 +191,9 @@ export interface MatrixCell {
   status: "pending" | "running" | "done" | "failed" | "skipped";
   /** Bytes ffmpeg produced for every sampled stretch, kept after the outputs have been dropped. */
   bytes: number | null;
-  /** The output's measured playback length, which the projection is taken over. */
+  /** The seconds the square was measured over, which the projection is taken over: its stretches'
+   * own, added up. A square an earlier build remembered has the length its encode's file came to
+   * instead, which ran past them (see matrixCellWindows). */
   segmentSeconds: number | null;
   elapsedMs: number | null;
   /** The encoded stretches, one per sampled window, held so the cell can be shown in the A/B window
@@ -276,7 +287,8 @@ export interface SampledEncodeState {
   /** How many stretches of `duration` the sweep asks the sampler for, which places each at random and
    * fits fewer into a file too short for them all (see pickSampleWindows). */
   segments: number;
-  /** The stretches the loaded comparison actually covered, with their measured lengths. */
+  /** The stretches the loaded comparison covered, at the seconds it was measured over (see
+   * matrixCellWindows). */
   windows: SampleWindow[];
   /** The stretches a run asks the encoder for: the sampler's picks, snapped to keyframes. Kept
    * across runs so two settings are compared over the same seconds (and the cut snippets are still
@@ -329,6 +341,7 @@ export interface AppState {
   hasBFrames: boolean;
   keyframeTimestampsSec: number[];
   keyframeSeekTimesSec: number[];
+  decodeLagSec: number;
   /** Where the file stops being readable, which `duration` is cut short at (see SampleAnalysis). */
   unreadableFromSec: number | null;
   /**

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.31
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples no longer show stray frames past their end or lose their last frame, and size estimates now count exactly the frames encoded ([#107](https://github.com/brain-bbqs/encoding-helper/pull/107))
+
 ## 1.5.30
 
 #### 🐛 Bug Fix
