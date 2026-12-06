@@ -10,7 +10,7 @@
 
 #### 🐛 Bug Fix
 
-- Side-by-Side lines up and shows or explains the original on videos without usable keyframes, and Inspect and the seeking test stop reporting keyframes such videos lack ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Side-by-Side lines up and shows or explains the original on videos without usable keyframes, and Inspect and the seeking test stop reporting keyframes such videos lack ([#109](https://github.com/brain-bbqs/encoding-helper/pull/109))
 
 ## 1.5.32
 
