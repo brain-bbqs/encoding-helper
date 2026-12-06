@@ -239,6 +239,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.decodeLagSec = analysis.decodeLagSec;
     state.unreadableFromSec = analysis.unreadableFromSec;
     state.frameTimesSec = analysis.frameTimesSec;
+    state.rawShiftSec = analysis.rawShiftSec;
     state.videoTrackId = videoTrackId;
     state.audioTrackId = defaultAudioTrackId(mp4boxFile);
     state.declaredVideoBitrate = declaredVideoBitrate;

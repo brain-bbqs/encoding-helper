@@ -40,13 +40,20 @@ const { BlobSource, UrlSource } = vi.hoisted(() => ({
 const disposedInputs = vi.hoisted((): unknown[] => []);
 /** When `hold` is set, the next load of mediabunny waits for it, standing in for a slow download. */
 const mediabunnyLoad = vi.hoisted((): { hold: Promise<void> | null } => ({ hold: null }));
-/** The frames the parsed sample table holds, where it says they stop being readable, and where its
- * keyframes are shown, which a test can set. */
+/** The frames the parsed sample table holds, where it says they stop being readable, where its
+ * keyframes are shown, and how far ahead of mediabunny's the clock a cut reads it by runs, which a test
+ * can set. */
 const parsed = vi.hoisted(
-  (): { samples: SampleInfo[]; unreadableFromSec: number | null; keyframeTimestampsSec: number[] } => ({
+  (): {
+    samples: SampleInfo[];
+    unreadableFromSec: number | null;
+    keyframeTimestampsSec: number[];
+    rawShiftSec: number | null;
+  } => ({
     samples: [],
     unreadableFromSec: null,
     keyframeTimestampsSec: [],
+    rawShiftSec: null,
   }),
 );
 
@@ -68,6 +75,7 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     unreadableFromSec: parsed.unreadableFromSec,
     // Not the samples' own times, so whether the load kept the parse's list or worked one out shows.
     frameTimesSec: [0, 0.5],
+    rawShiftSec: parsed.rawShiftSec,
   }),
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
@@ -165,6 +173,7 @@ beforeEach(() => {
   parsed.samples = [{ size: 1, ctsSec: 0, is_sync: true }];
   parsed.unreadableFromSec = null;
   parsed.keyframeTimestampsSec = [0];
+  parsed.rawShiftSec = null;
   packets.readers.length = 0;
   vi.clearAllMocks();
   readPacketFindings.mockImplementation(async () => ({ browserCannotStart: false, keyframesMislabelled: false }));
@@ -203,11 +212,20 @@ describe("loading a file", () => {
     expect(state.unreadableFromSec).toBe(null);
     // The parse's own, counted from the first frame: a file cut at its keyframes never counts them.
     expect(state.frameTimesSec).toEqual([0, 0.5]);
+    expect(state.rawShiftSec).toBeNull();
     expect(state.videoTrackId).toBe(1);
     expect(state.audioTrackId).toBeNull();
     expect(state.declaredVideoBitrate).toEqual({ avgBitrate: 500_000, maxBitrate: 500_000 });
     expect(els.app.style.display).toBe("block");
     expect(onLoaded).toHaveBeenCalledOnce();
+  });
+
+  // Null leaves the edit list to ffmpeg; any number, none at all included (a list at another rate,
+  // which mediabunny ignores), has the cuts read the file with the list ignored (see buildCutArgs).
+  it.each([null, 0, 0.125])("keeps the clock the cuts read the file by as the parse reads it (%s)", async (shift) => {
+    parsed.rawShiftSec = shift;
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.rawShiftSec).toBe(shift);
   });
 
   // ffmpeg's `-movflags frag_keyframe+global_sidx` leaves every fragment after the first pointing at
@@ -766,17 +784,20 @@ describe("what the load reads off the video's packets", () => {
     expect([state.videoTrackId, state.audioTrackId]).toEqual([4, 6]);
   });
 
-  it("forgets the frames and tracks with the file", async () => {
+  it("forgets the frames, tracks and clock with the file", async () => {
     const traks = [{ tkhd: { track_id: 2, flags: 3 }, mdia: { hdlr: { handler: "soun" } } }];
     parseWithMp4Box.mockResolvedValue({
       mp4boxFile: { moov: { traks } },
       info: { videoTracks: [{ id: 1, timescale: 600 }] },
     });
+    parsed.rawShiftSec = 0.125;
     const loader = initFileLoadingUi(els, { onLoaded });
     await loader.loadFile(videoFile());
     expect(state.audioTrackId).toBe(2);
+    expect(state.rawShiftSec).toBe(0.125);
     els.resetBtn.click();
     expect(state.frameTimesSec).toEqual([]);
+    expect(state.rawShiftSec).toBeNull();
     expect(state.videoTrackId).toBeNull();
     expect(state.audioTrackId).toBeNull();
   });
