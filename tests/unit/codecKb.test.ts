@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeCodec } from "../../src/lib/codecKb";
+import { describeCodec, describeSampleEntry } from "../../src/lib/codecKb";
 import { CODEC_DESCRIPTIONS, PCM_DESCRIPTION } from "../../src/lib/explainers";
 
 /** Each codec the knowledge base knows, with a phrase only its own description says. */
@@ -19,10 +19,21 @@ const DESCRIBED_CODECS: [codec: keyof typeof CODEC_DESCRIPTIONS, phrase: string]
   ["eac3", "extension of AC-3"],
   ["ulaw", "North America and Japan"],
   ["alaw", "outside North America"],
+  ["mjpeg", "JPEG still image"],
+  ["mpeg4", "DivX and Xvid"],
+  ["mpeg2", "DVDs and digital broadcast"],
+  ["mpeg1", "Video CD"],
+  ["h263", "videoconferencing"],
+  ["dnxhd", "Avid's intraframe-only"],
+  ["png", "lossless PNG image"],
+  ["qtrle", "run-length"],
+  ["theora", "On2's VP3"],
+  ["jpeg2000", "Wavelet-based"],
 ];
 
-/** Each codec's long name and year, the two facts the codec card prints after the family. */
-const NAMED_CODECS: [codec: keyof typeof CODEC_DESCRIPTIONS, fullName: string, year: number][] = [
+/** Each codec's long name and year, the two facts the codec card prints after the family; null for a
+ * codec no one standard or release dates. */
+const NAMED_CODECS: [codec: keyof typeof CODEC_DESCRIPTIONS, fullName: string, year: number | null][] = [
   ["avc", "Advanced Video Coding", 2003],
   ["hevc", "High Efficiency Video Coding", 2013],
   ["vp9", "VP9", 2013],
@@ -38,6 +49,16 @@ const NAMED_CODECS: [codec: keyof typeof CODEC_DESCRIPTIONS, fullName: string, y
   ["eac3", "Enhanced AC-3", 2005],
   ["ulaw", "μ-law companded PCM", 1972],
   ["alaw", "A-law companded PCM", 1972],
+  ["mjpeg", "Motion JPEG", null],
+  ["mpeg4", "MPEG-4 Visual", 1999],
+  ["mpeg2", "MPEG-2 Part 2 (H.262)", 1995],
+  ["mpeg1", "MPEG-1 Part 2", 1993],
+  ["h263", "H.263", 1996],
+  ["dnxhd", "Avid DNxHD / DNxHR", 2004],
+  ["png", "Portable Network Graphics", 1996],
+  ["qtrle", "QuickTime Animation (RLE)", 1991],
+  ["theora", "Theora", 2004],
+  ["jpeg2000", "JPEG 2000", 2000],
 ];
 
 describe("describeCodec", () => {
@@ -179,7 +200,7 @@ describe("describeCodec", () => {
     expect(description).toContain(phrase);
   });
 
-  it.each(NAMED_CODECS)("names %s %s, from %i", (codec, fullName, year) => {
+  it.each(NAMED_CODECS)("names %s %s, from %s", (codec, fullName, year) => {
     const info = describeCodec(codec, null);
     expect(info?.fullName).toBe(fullName);
     expect(info?.year).toBe(year);
@@ -192,4 +213,54 @@ describe("describeCodec", () => {
   it("has a description test for every codec the description table holds", () => {
     expect(Object.keys(CODEC_DESCRIPTIONS).sort()).toEqual(DESCRIBED_CODECS.map(([codec]) => codec).sort());
   });
+});
+
+// mediabunny names no codec it does not decode for, so these are named by the sample entry the app's
+// own parse reads off the track (see sampleEntryCodec): its four-character code, and an mp4v entry's
+// objectTypeIndication after it.
+describe("describeSampleEntry", () => {
+  it.each([
+    ...["jpeg", "mjpa", "mjpb", "AVDJ", "dmb1", "mp4v.6c"].map((entry) => [entry, "Motion JPEG"]),
+    ["mp4v.20", "MPEG-4 Part 2"],
+    ...[
+      "m2v1",
+      "mp2v",
+      "hdv1",
+      "hdva",
+      "xd5a",
+      "xd51",
+      "xdv1",
+      "xdvf",
+      "xdhd",
+      "mx5p",
+      "mp4v.60",
+      "mp4v.61",
+      "mp4v.65",
+    ].map((entry) => [entry, "MPEG-2 Video"]),
+    ...["m1v1", "mp4v.6a"].map((entry) => [entry, "MPEG-1 Video"]),
+    ...["s263", "h263"].map((entry) => [entry, "H.263"]),
+    ...["AVdh", "AVdn"].map((entry) => [entry, "Avid DNxHD / DNxHR"]),
+    ...["png ", "mp4v.6d"].map((entry) => [entry, "PNG"]),
+    ["rle ", "QuickTime Animation"],
+    ["theo", "Theora"],
+    ...["mjp2", "mp4v.6e"].map((entry) => [entry, "JPEG 2000"]),
+  ])("names %j %s", (entry, family) => {
+    const info = describeSampleEntry(entry);
+    expect(info?.family).toBe(family);
+    expect(info?.details).toEqual([]);
+  });
+
+  it("describes each in the knowledge base's own words", () => {
+    expect(describeSampleEntry("jpeg")).toEqual(describeCodec("mjpeg", "jpeg"));
+    expect(describeSampleEntry("mp4v.20")).toEqual(describeCodec("mpeg4", "mp4v.20"));
+  });
+
+  // An mp4v entry with no objectTypeIndication read says nothing of its codec, nor does one naming a
+  // codec mediabunny would have named itself (0x21, H.264), nor any code the table does not hold.
+  it.each([null, "mp4v", "mp4v.21", "mp4v.6C", "xxxx", "JPEG", "constructor", "__proto__"])(
+    "names nothing for %j",
+    (entry) => {
+      expect(describeSampleEntry(entry)).toBeNull();
+    },
+  );
 });

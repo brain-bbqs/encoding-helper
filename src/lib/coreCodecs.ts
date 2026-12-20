@@ -1,5 +1,5 @@
-// Which loaded videos the in-browser ffmpeg cannot encode from, said before an encode is started
-// rather than after every one of them has failed.
+// What the in-browser ffmpeg cannot do with a loaded file, said before an encode is started rather
+// than after every one of them has failed: decode its video, or copy its audio into an MP4.
 
 import type { TrackInfo } from "./types";
 
@@ -23,4 +23,23 @@ export function coreDecodeRefusal(track: Pick<TrackInfo, "codec" | "codecString"
     "This video is AV1, which the in-browser ffmpeg (ffmpeg.wasm) cannot decode, so it cannot be " +
     "encoded here. The command runs as it is with ffmpeg installed on your own machine."
   );
+}
+
+/**
+ * The audio sample entries @ffmpeg/core 0.12.10's FFmpeg 5.1 copies into an MP4 as they are: AAC (and
+ * whatever else a file holds under `mp4a`), AC-3, E-AC-3, Opus, ALAC, and QuickTime's MP3 and MP2.
+ * Its MP4 muxer refuses PCM ("Could not find tag for codec pcm_s16le in stream #1, codec not currently
+ * supported in container"), which a MOV holds as `sowt`, `twos`, `in24`, `fl32`, `lpcm` and the like,
+ * and G.711 (`ulaw`, `alaw`) with it, and writes FLAC only when told to accept experimental features.
+ * FFmpeg 6.1 writes PCM into an MP4 as `ipcm`, which few players read, and still refuses G.711.
+ */
+const MP4_AUDIO_ENTRIES = new Set(["mp4a", "ac-3", "ec-3", "Opus", "alac", ".mp3", ".mp2"]);
+
+/**
+ * Whether the MP4 every encode writes holds the audio of the sample entry `entry` (see
+ * sampleEntryCodec) as it is, so a copy of it can keep it. An entry the parse could not read is not
+ * one known to fit.
+ */
+export function mp4HoldsAudio(entry: string | null): boolean {
+  return entry != null && MP4_AUDIO_ENTRIES.has(entry);
 }

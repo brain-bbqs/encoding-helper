@@ -803,6 +803,75 @@ describe("what the load reads off the video's packets", () => {
   });
 });
 
+/**
+ * A parse of a file whose track 1 holds video under the sample entry `video`, listed by mp4box as
+ * video or not (`listed`), beside an audio track 2 under the sample entry `audio` where there is one.
+ */
+function parseOf(video: string, listed: boolean, audio?: string): void {
+  const trak = (id: number, handler: string, type: string) => ({
+    tkhd: { track_id: id, flags: 3 },
+    mdia: { hdlr: { handler }, mdhd: { timescale: 15360 }, minf: { stbl: { stsd: { entries: [{ type }] } } } },
+    samples: [{}],
+  });
+  parseWithMp4Box.mockResolvedValue({
+    mp4boxFile: { moov: { traks: [trak(1, "vide", video), ...(audio ? [trak(2, "soun", audio)] : [])] } },
+    info: { videoTracks: listed ? [{ id: 1, timescale: 15360 }] : [] },
+  });
+}
+
+// mp4box lists a track as video only for the sample entries it parses (avc1, hvc1, vp09, av01, mjp2,
+// ...), which left ffmpeg's QuickTime Motion JPEG (`jpeg`), ProRes, MPEG-2 and the rest with "No video
+// track found in this file.", though ffmpeg.wasm decodes every one. The track is found by what its
+// header says it holds instead (see chooseVideoTrack).
+describe("a video track mp4box lists none for", () => {
+  it("is loaded, read by what its header says it holds", async () => {
+    parseOf("jpeg", false, "sowt");
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    expect(els.errorMsg.style.display).toBe("none");
+    expect(onLoaded).toHaveBeenCalledOnce();
+    expect([state.videoTrackId, state.audioTrackId]).toEqual([1, 2]);
+  });
+
+  // mediabunny reads the same track, and names its codec by its sample entry where it has no name
+  // for it (see loadMediabunnyMetadata).
+  it("tells mediabunny which video track it is, and what its sample entry calls its codec", async () => {
+    parseOf("jpeg", false);
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    expect(loadMediabunnyMetadata).toHaveBeenCalledWith(state.input, { number: 1, sampleEntry: "jpeg" });
+  });
+});
+
+// Every encode writes an MP4, which cannot hold the PCM or G.711 a MOV can (see mp4HoldsAudio), so such
+// audio is encoded to AAC rather than copied; and a stretch is copied out of the source into a MOV,
+// which takes the ProRes, PCM and the like an MP4 does not, wherever the video or the audio may be one.
+describe("where the file's audio and its cut stretches can go", () => {
+  it.each([
+    {
+      case: "audio an MP4 holds, beside video mp4box lists",
+      video: "avc1",
+      listed: true,
+      audio: "mp4a",
+      fits: true,
+      cut: "mp4",
+    },
+    { case: "no audio at all", video: "avc1", listed: true, audio: undefined, fits: true, cut: "mp4" },
+    { case: "PCM in a MOV", video: "avc1", listed: true, audio: "sowt", fits: false, cut: "mov" },
+    { case: "G.711 in a MOV", video: "avc1", listed: true, audio: "ulaw", fits: false, cut: "mov" },
+    { case: "video mp4box lists none for", video: "jpeg", listed: false, audio: "mp4a", fits: true, cut: "mov" },
+  ])("is read for $case", async ({ video, listed, audio, fits, cut }) => {
+    parseOf(video, listed, audio);
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    expect([state.audioFitsMp4, state.cutContainer]).toEqual([fits, cut]);
+  });
+
+  it("is forgotten with the file", async () => {
+    parseOf("jpeg", false, "sowt");
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    els.resetBtn.click();
+    expect([state.audioFitsMp4, state.cutContainer]).toEqual([true, "mp4"]);
+  });
+});
+
 // mediabunny counts a sync sample table from 1 whatever its first entry says, so on a table numbered
 // from 0 it finds no frame to start decoding from. It is handed the file with the table repaired (see
 // lib/stssRepair); ffmpeg, which reads such a table right, is handed the file as it is.

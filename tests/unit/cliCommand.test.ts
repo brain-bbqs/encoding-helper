@@ -129,6 +129,24 @@ describe("buildFfmpegArgs", () => {
     expect(args[args.indexOf("-c:a") + 1]).toBe("copy");
   });
 
+  // The output is an MP4, which cannot hold the PCM a MOV can (see mp4HoldsAudio): copied as it is,
+  // every encode of such a file failed. AAC at ffmpeg's own rate is what an MP4's audio usually is.
+  it("encodes the audio to AAC where an MP4 cannot hold it as it is", () => {
+    const args = buildFfmpegArgs(baseCli({ audioMode: "copy" }), { ...info, audioFitsMp4: false });
+    expect(args.slice(-3)).toEqual(["-c:a", "aac", "video-reencoded.mp4"]);
+    expect(buildFfmpegArgs(baseCli({ audioMode: "copy" }), { ...info, audioFitsMp4: true }).slice(-3)).toEqual([
+      "-c:a",
+      "copy",
+      "video-reencoded.mp4",
+    ]);
+  });
+
+  it("strips audio an MP4 cannot hold as it strips any", () => {
+    const args = buildFfmpegArgs(baseCli({ audioMode: "strip" }), { ...info, audioFitsMp4: false });
+    expect(args).toContain("-an");
+    expect(args).not.toContain("-c:a");
+  });
+
   // With no rate from the field or the file, the GOP is sized for the 30 fps a source usually is.
   it("assumes 30 fps for the GOP when neither the field nor the file gives a rate", () => {
     const args = buildFfmpegArgs(baseCli({ fps: null, keyframeInterval: 2 }), {
@@ -584,6 +602,19 @@ describe("buildTrimArgs", () => {
     );
     expect(args.filter((a) => a === "-t")).toEqual(["-t"]);
     expect(args[args.indexOf("-t") + 1]).toBe("3");
+  });
+
+  it("encodes the stretch's audio to AAC where an MP4 cannot hold it as it is", () => {
+    const args = buildTrimArgs(
+      baseCli(),
+      { ...info, audioFitsMp4: false },
+      { startSeconds: 6, seconds: 2 },
+      timeline(),
+      "a",
+      "b",
+    );
+    expect(args.slice(-3)).toEqual(["-c:a", "aac", "b"]);
+    expect(args.filter((a) => a === "-i")).toHaveLength(2);
   });
 
   // Nothing of the audio is kept, so there is nothing to read it from.

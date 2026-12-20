@@ -25,6 +25,21 @@ export async function parseWithMp4Box(
   onProgress?: (fraction: number) => void,
 ): Promise<Mp4BoxParseResult> {
   const mp4boxFile = MP4Box.createFile();
+  // No sample list for an audio track: nothing reads one (the audio a copy keeps is found by its
+  // header, see defaultAudioTrackId), and mp4box makes an object of every sample in a track's table,
+  // which for a MOV's PCM is one per instant of sound. The MJPEG demo's minute of 44.1 kHz stereo came
+  // to 2.8 million of them, 584 MB of memory and 1.6 s in node, and a ten-minute H.264 recording with
+  // PCM took 10.6 s to load in Chromium, where it takes half a second without.
+  const buildLists = mp4boxFile.buildTrakSampleLists.bind(mp4boxFile);
+  mp4boxFile.buildTrakSampleLists = (trak) => {
+    if (trak.mdia?.hdlr?.handler !== "soun") {
+      buildLists(trak);
+      return;
+    }
+    trak.samples = [];
+    trak.samples_duration = 0;
+    trak.samples_size = 0;
+  };
   // A plain object (rather than two bare `let`s) so TypeScript can't over-narrow these away as
   // "always null" between the onReady/onError closures being registered and later being read:
   // both are genuinely reassigned asynchronously by mp4box while appendBuffer() runs below.
@@ -211,6 +226,132 @@ function playsAsOneEdit(
   return !samples.some((s) => s.cts >= end);
 }
 
+/** The video track the tabs read (see chooseVideoTrack). */
+export interface ChosenVideoTrack {
+  id: number;
+  /** Its own ticks per second, which its samples are timed in. */
+  timescale: number;
+  /**
+   * Whether mp4box lists it among the file's video tracks, which it does for the sample entries it
+   * parses: H.264, HEVC, VP8 and VP9, AV1 and JPEG 2000 (`mjp2`), every codec a browser decodes among
+   * them. Copied stretches of any other go into a MOV (see AppState.cutContainer).
+   */
+  listed: boolean;
+  /** Its place among the file's video tracks (handler `vide`) in the moov's order, counting from 1,
+   * which is the number mediabunny gives the same track; null where the moov does not show it. */
+  number: number | null;
+}
+
+/**
+ * The video track the tabs read: the one ffmpeg picks to copy and encode when it picks by itself, so
+ * the frames counted, the keyframes cut at and the picture described are those of what it encodes.
+ *
+ * A track holds video where mp4box lists it as video, which it does only for the sample entries it
+ * parses, or where its header says it does (handler `vide`) and it has samples. mp4box lists none for
+ * ffmpeg's QuickTime Motion JPEG (`jpeg`), ProRes, DNxHR, MPEG-2 (`m2v1`), MPEG-4 Part 2 (`mp4v`),
+ * PNG, QuickTime Animation and more, which ffmpeg.wasm decodes all the same. A track another names as
+ * its chapters (`chap`, QuickTime's chapter images) is never one: ffmpeg reads it as a picture attached
+ * to the file, not as a stream to encode.
+ *
+ * Of those, the first the file marks to be played (its header's "enabled" flag, which ffmpeg reads as
+ * the default), else the first; mp4box's own come ahead of the rest, so where the file marks an H.264
+ * track and a Motion JPEG one alike, the H.264 one is read, as it was before the others were read at
+ * all. ffmpeg also weighs a track's picture size, which decides only between tracks marked alike.
+ */
+export function chooseVideoTrack(mp4boxFile: ISOFile, info: MP4BoxInfo): ChosenVideoTrack | null {
+  const traks = mp4boxFile.moov?.traks ?? [];
+  const chapters = new Set(
+    traks.flatMap((t) =>
+      (t.tref?.boxes ?? []).flatMap((b) => (b.type === "chap" ? Array.from(b.track_ids ?? []) : [])),
+    ),
+  );
+  const videoTraks = traks.filter((t) => t.mdia?.hdlr?.handler === "vide");
+  const listed = info.videoTracks.map(({ id, timescale }) => ({
+    id,
+    timescale,
+    listed: true,
+    trak: trakOf(mp4boxFile, id),
+  }));
+  const others = videoTraks.flatMap((trak) => {
+    const id = trak.tkhd?.track_id;
+    const timescale = trak.mdia?.mdhd?.timescale;
+    if (id == null || !timescale || !trak.samples?.length || listed.some((l) => l.id === id)) return [];
+    return [{ id, timescale, listed: false, trak }];
+  });
+  const candidates = [...listed, ...others].filter((c) => !chapters.has(c.id));
+  const chosen = candidates.find((c) => ((c.trak?.tkhd?.flags ?? 0) & 1) === 1) ?? candidates.at(0);
+  if (!chosen) return null;
+  const place = chosen.trak ? videoTraks.indexOf(chosen.trak) : -1;
+  return { id: chosen.id, timescale: chosen.timescale, listed: chosen.listed, number: place < 0 ? null : place + 1 };
+}
+
+/**
+ * What track `trackId`'s sample entry calls its codec, the way an RFC 6381 codec string begins: the
+ * entry's four-character code ("avc1", "jpeg", "apcn", "sowt"), and for an `mp4v` entry, which an MP4
+ * holds MPEG-4 Part 2, MPEG-2, Motion JPEG, PNG and JPEG 2000 under alike, the objectTypeIndication its
+ * `esds` names, in hex ("mp4v.20", "mp4v.6c"). Null for a track the file does not hold, or with no
+ * entry.
+ */
+export function sampleEntryCodec(mp4boxFile: ISOFile, trackId: number): string | null {
+  const entry = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stsd?.entries?.[0];
+  if (!entry?.type) return null;
+  const objectType = entry.type === "mp4v" && entry.data ? mp4vObjectType(entry.data) : null;
+  return objectType == null ? entry.type : `${entry.type}.${objectType.toString(16).padStart(2, "0")}`;
+}
+
+/** How many bytes a visual sample entry's own fields take ahead of its boxes, past the eight bytes of
+ * its header that mp4box keeps out of an unparsed entry's data (ISO/IEC 14496-12 VisualSampleEntry). */
+const VISUAL_ENTRY_FIELDS = 70;
+
+/** The objectTypeIndication an `mp4v` entry's `esds` names, read off the entry's bytes after its
+ * header (see MP4BoxSampleEntry.data), or null where they hold none that reads. */
+function mp4vObjectType(data: Uint8Array): number | null {
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  for (let at = VISUAL_ENTRY_FIELDS; at + 8 <= data.length;) {
+    const size = view.getUint32(at);
+    if (size < 8 || at + size > data.length) return null;
+    const type = String.fromCharCode(...data.subarray(at + 4, at + 8));
+    // Past the box's header, and the version and flags of the full box `esds` is.
+    if (type === "esds") return esdsObjectType(data.subarray(at + 12, at + size));
+    at += size;
+  }
+  return null;
+}
+
+/** An MPEG-4 descriptor's tag, and where its body starts, at `at` in `bytes` (ISO/IEC 14496-1: its
+ * length comes first, in up to four bytes of seven bits each), or null where they run out. */
+function descriptorAt(bytes: Uint8Array, at: number): { tag: number; body: number } | null {
+  const tag = bytes.at(at);
+  if (tag == null) return null;
+  for (let i = 1; i <= 4; i++) {
+    const b = bytes.at(at + i);
+    if (b == null) return null;
+    if (!(b & 0x80)) return { tag, body: at + i + 1 };
+  }
+  return null;
+}
+
+/** The objectTypeIndication an `esds` body names: the first byte of the decoder configuration
+ * descriptor that follows the ES descriptor's own fields, which its flags say how many there are of. */
+function esdsObjectType(bytes: Uint8Array): number | null {
+  const es = descriptorAt(bytes, 0);
+  if (es?.tag !== 0x03) return null;
+  // The ES_ID, then the flags.
+  let at = es.body + 2;
+  const flags = bytes.at(at++);
+  if (flags == null) return null;
+  // The id of the stream it depends on, a URL of the length its first byte gives, and the OCR stream's id.
+  if (flags & 0x80) at += 2;
+  if (flags & 0x40) {
+    const length = bytes.at(at);
+    if (length == null) return null;
+    at += 1 + length;
+  }
+  if (flags & 0x20) at += 2;
+  const config = descriptorAt(bytes, at);
+  return config?.tag === 0x04 ? (bytes.at(config.body) ?? null) : null;
+}
+
 /** Track `trackId`'s box, or undefined for a track the moov does not hold (or a moov never read). */
 function trakOf(mp4boxFile: ISOFile, trackId: number): MP4BoxTrak | undefined {
   return mp4boxFile.moov?.traks?.find((t) => t.tkhd?.track_id === trackId);
@@ -228,6 +369,24 @@ function zeroBasedKeyframes(mp4boxFile: ISOFile, trackId: number): Set<number> |
   return numbers?.length && numbers[0] === 0 ? new Set(Array.from(numbers)) : null;
 }
 
+/**
+ * The samples track `trackId`'s partial sync sample table (`stps`) lists, by their place in decode
+ * order, or null where it has none. ffmpeg writes one for an open-GOP MPEG-2 stream in a MOV: the
+ * I-frames that start its GOPs, which the sync sample table leaves out because the B-frames shown
+ * ahead of each are decoded from the GOP before. ffmpeg reads them as keyframes all the same (mov.c),
+ * seeking to them and copying from them, so they are keyframes here too: with the sync sample table's
+ * alone, such a file had one keyframe where ffmpeg finds one a GOP, and its stretches were cut from
+ * wherever ffmpeg's seek landed. mp4box keeps the box unparsed, as its bytes: the version and flags,
+ * the count, then the entries, which count from 1. A count past the entries there are reads those.
+ */
+function partialSyncSamples(mp4boxFile: ISOFile, trackId: number): Set<number> | null {
+  const data = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stps?.data;
+  if (!data || data.byteLength < 8) return null;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  const count = Math.min(view.getUint32(4), (data.byteLength - 8) >> 2);
+  return new Set(Array.from({ length: count }, (_, i) => view.getUint32(8 + 4 * i) - 1));
+}
+
 // Sample table (decode order) + GOP / keyframe / B-frame analysis.
 export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number, timescale: number): SampleAnalysis {
   const info = mp4boxFile.getTrackSamplesInfo(videoTrackId);
@@ -236,12 +395,13 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
   const edit = editListTicks(mp4boxFile, videoTrackId, ts);
   const offset = edit?.offset ?? 0;
   const zeroBased = zeroBasedKeyframes(mp4boxFile, videoTrackId);
+  const partial = partialSyncSamples(mp4boxFile, videoTrackId);
   const samples: SampleInfo[] = info.map((s, i) => ({
     size: s.size,
     // Moved in ticks and only then turned into seconds, which is how mediabunny works it out, so a
     // frame's time is the very number the A/B window and a stretch's start ask for it by.
     ctsSec: (s.cts - offset) / ts,
-    is_sync: zeroBased ? zeroBased.has(i) : !!s.is_sync,
+    is_sync: (zeroBased ? zeroBased.has(i) : !!s.is_sync) || !!partial?.has(i),
   }));
   const keyframeDecodeIndices: number[] = [];
   samples.forEach((s, i) => {

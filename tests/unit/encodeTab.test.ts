@@ -5,7 +5,8 @@ import { encoderBusy, RunStopped } from "../../src/lib/encoderRun";
 import type { FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
 import { cli, sampledEncode, state } from "../../src/lib/state";
-import type { SampleWindow } from "../../src/lib/types";
+import { describeCodec } from "../../src/lib/codecKb";
+import type { SampleWindow, TrackInfo } from "../../src/lib/types";
 import type { loadEncodedIntoAB } from "../../src/ui/abPanel";
 import type { encodeWindows, prepareRun } from "../../src/ui/segmentRun";
 import { deferred, flush, type Deferred } from "./helpers/async";
@@ -38,6 +39,18 @@ vi.mock("../../src/ui/segmentRun", async (importOriginal) => ({
 const { renderCompareTab } = await import("../../src/ui/compareTab");
 const { renderEncodeTab } = await import("../../src/ui/encodeTab");
 const realRun = await vi.importActual<typeof import("../../src/ui/segmentRun")>("../../src/ui/segmentRun");
+
+/** The 16-bit PCM a MOV carries, as mediabunny describes it. */
+const PCM_TRACK: TrackInfo = {
+  kind: "audio",
+  codec: "pcm-s16",
+  codecString: "pcm-s16",
+  codecInfo: describeCodec("pcm-s16", "pcm-s16"),
+  packetRate: 8000,
+  bitrate: 128_000,
+  sampleRate: 8000,
+  channels: 1,
+};
 
 /** One loaded 20-second file, as the tabs read it from the state. */
 function loadClip(format = "MP4"): void {
@@ -378,6 +391,47 @@ describe("the command builder's fields", () => {
     expect(cli.audioMode).toBe("strip");
     expect(command(panel)).toContain("-an");
     expect(command(panel)).not.toContain("-c:a");
+  });
+
+  // A MOV's PCM cannot be copied into the MP4 every encode writes (see AppState.audioFitsMp4), so the
+  // builder encodes it to AAC instead, and says so beside the field rather than leaving "Copy" to mean
+  // something else.
+  it("encodes audio an MP4 cannot hold to AAC, and says why", () => {
+    loadClip("QuickTime");
+    state.tracks = [VIDEO_TRACK, PCM_TRACK];
+    state.audioFitsMp4 = false;
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    renderEncodeTab(panel);
+
+    const select = panel.querySelector<HTMLSelectElement>("#cliAudio")!;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["copy", "Encode to AAC"],
+      ["strip", "Strip (-an)"],
+    ]);
+    expect(select.closest(".field")!.querySelector(".field-note")!.textContent).toBe(
+      "PCM (uncompressed) audio cannot be copied into an MP4, so it is encoded to AAC instead.",
+    );
+    expect(command(panel)).toMatch(/-c:a \\\n\s+aac video-transcoded\.mp4$/);
+    pick(panel, "cliAudio", "strip");
+    expect(command(panel)).toContain("-an");
+  });
+
+  it("says the audio cannot be copied without naming a codec it has no name for", () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK, { ...PCM_TRACK, codec: "unknown", codecInfo: null }];
+    state.audioFitsMp4 = false;
+    const panel = document.createElement("div");
+    renderEncodeTab(panel);
+    expect(panel.querySelector(".field-note")!.textContent).toBe(
+      "This file's audio cannot be copied into an MP4, so it is encoded to AAC instead.",
+    );
+  });
+
+  it("copies audio an MP4 holds, with nothing to say about it", () => {
+    const panel = renderTab();
+    expect(panel.querySelector<HTMLSelectElement>("#cliAudio")!.options[0].textContent).toBe("Copy");
+    expect(panel.querySelector(".field-note")).toBeNull();
   });
 
   it("overrides the frame rate while the field holds one", () => {

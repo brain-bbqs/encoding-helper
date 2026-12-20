@@ -393,6 +393,20 @@ describe("prepareRun", () => {
     expect(ui.log.textContent).toContain("$ ffmpeg " + core.execs[1].join(" "));
   });
 
+  // A file whose video mp4box lists none for, or whose audio an MP4 cannot hold (PCM in a MOV), is cut
+  // into a MOV, which takes the ProRes or PCM an MP4 does not (see AppState.cutContainer); the encodes
+  // read it all the same.
+  it("cuts each stretch into the container the load chose for them", async () => {
+    loadClip("clip.mov");
+    state.cutContainer = "mov";
+    const ui = controls();
+    const workers = acquireWorkers(run, WINDOWS.length, ui);
+    const inputs = await prepareRun(run, WINDOWS, workers, ui);
+    expect(inputs.names[0]).toMatch(/^et_snip_[0-9a-z]+_0\.000_2\.000\.mov$/);
+    expect(core.execs.map((args) => args.at(-1))).toEqual(inputs.names);
+    expect(core.writes).toEqual(["et_in.mov"]);
+  });
+
   // A second run at another setting starts encoding at once, and a remote file is not downloaded
   // for it again.
   it("runs no cut and fetches nothing for stretches the core already holds", async () => {

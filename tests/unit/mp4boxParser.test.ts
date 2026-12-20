@@ -1,8 +1,9 @@
-import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry } from "mp4box";
+import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry, MP4BoxTrak } from "mp4box";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkedSource } from "../../src/lib/chunkedSource";
 import {
   canCutStretches,
+  chooseVideoTrack,
   declaresConstantBitrate,
   defaultAudioTrackId,
   detectFaststart,
@@ -15,6 +16,7 @@ import {
   nalLayout,
   nearestKeyframeAtOrBefore,
   parseWithMp4Box,
+  sampleEntryCodec,
   snapToKeyframe,
   stretchStart,
   withoutKeyframes,
@@ -368,13 +370,18 @@ function source(size: number): ChunkedSource {
   } as unknown as ChunkedSource;
 }
 
-/** The parts of mp4box's file object parseWithMp4Box drives, recording what it was fed. */
-function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number } {
+/** The parts of mp4box's file object parseWithMp4Box drives, recording what it was fed and the tracks
+ * it built a sample list for. */
+function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number; listed: MP4BoxTrak[] } {
   const file = {
     appended: [] as number[],
     flushed: 0,
+    listed: [] as MP4BoxTrak[],
     onReady: undefined,
     onError: undefined,
+    buildTrakSampleLists(trak: MP4BoxTrak) {
+      file.listed.push(trak);
+    },
     appendBuffer(buf: ArrayBuffer & { fileStart: number }) {
       file.appended.push(buf.fileStart);
       file.onReady?.({ videoTracks: [{ id: 1, timescale: 600 }] } as MP4BoxInfo);
@@ -383,7 +390,7 @@ function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number } {
     flush() {
       file.flushed++;
     },
-  } as unknown as ISOFile & { appended: number[]; flushed: number };
+  } as unknown as ISOFile & { appended: number[]; flushed: number; listed: MP4BoxTrak[] };
   return file;
 }
 
@@ -444,6 +451,155 @@ describe("parseWithMp4Box", () => {
 
     await expect(parseWithMp4Box(empty)).rejects.toThrow("moov box not found");
     expect(file.appended).toEqual([]);
+  });
+
+  // mp4box makes an object of every sample in a track's table as it reads the moov, and a MOV's PCM
+  // track has one per instant of sound (half a gigabyte for a minute of 44.1 kHz stereo), which
+  // nothing in the app reads.
+  it("has mp4box build sample lists for every track but the audio ones", async () => {
+    const file = stubMp4BoxFile();
+    const trak = (handler: string) => ({ mdia: { hdlr: { handler } } }) as MP4BoxTrak;
+    const [video, audio, text] = [trak("vide"), trak("soun"), trak("text")];
+    file.appendBuffer = () => {
+      for (const t of [video, audio, text]) file.buildTrakSampleLists(t);
+      file.onReady?.({ videoTracks: [] } as unknown as MP4BoxInfo);
+      return undefined;
+    };
+    createFile.mockReturnValue(file);
+
+    await parseWithMp4Box(source(1024));
+
+    expect(file.listed).toEqual([video, text]);
+    expect(audio).toMatchObject({ samples: [], samples_duration: 0, samples_size: 0 });
+  });
+});
+
+// The track the tabs read is chosen as ffmpeg chooses the one it copies and encodes; this is the part
+// a stub can reach (see tests/unit/videoTracks.test.ts for real files).
+describe("chooseVideoTrack", () => {
+  /** A track: its id, what its handler says it holds, its header's flags, its ticks a second and how
+   * many samples mp4box listed for it. */
+  const trak = (id: number, handler: string, timescale: number | null = 600, samples = 1, flags = 3) => ({
+    tkhd: { track_id: id, flags },
+    mdia: { hdlr: { handler }, ...(timescale == null ? {} : { mdhd: { timescale } }) },
+    samples: Array.from({ length: samples }, () => ({})),
+  });
+  const fileOf = (...traks: unknown[]): ISOFile => ({ moov: { traks } }) as never;
+  const info = (...ids: number[]): MP4BoxInfo => ({ videoTracks: ids.map((id) => ({ id, timescale: 600 })) });
+
+  it("passes over a video track with no samples, or no timescale to read them by", () => {
+    const file = fileOf(trak(1, "vide", 600, 0), trak(2, "vide", null), trak(3, "vide"));
+    expect(chooseVideoTrack(file, info())).toEqual({ id: 3, timescale: 600, listed: false, number: 3 });
+  });
+
+  it("counts only the video tracks in the place it gives mediabunny", () => {
+    const file = fileOf(trak(1, "soun"), trak(2, "vide", 1000));
+    expect(chooseVideoTrack(file, info())).toEqual({ id: 2, timescale: 1000, listed: false, number: 1 });
+  });
+
+  // A track mp4box lists is one it read the moov for; with that moov out of reach there is nothing to
+  // check it against, and no place among the moov's tracks to give.
+  it("takes the track mp4box lists where the moov is not at hand", () => {
+    expect(chooseVideoTrack({} as ISOFile, info(1))).toEqual({ id: 1, timescale: 600, listed: true, number: null });
+  });
+
+  // As defaultAudioTrackId reads it: a header that states no flags marks nothing.
+  it("reads a header that states no flags as not marking the track to be played", () => {
+    const unflagged = { ...trak(1, "vide"), tkhd: { track_id: 1 } };
+    expect(chooseVideoTrack(fileOf(unflagged, trak(2, "vide")), info())).toMatchObject({ id: 2 });
+    expect(chooseVideoTrack(fileOf(unflagged, trak(2, "vide", 600, 1, 0)), info())).toMatchObject({ id: 1 });
+  });
+
+  it("is none where there is no video track, or the only one is another's chapters", () => {
+    expect(chooseVideoTrack(fileOf(trak(1, "soun")), info())).toBeNull();
+    const chapters = { ...trak(1, "soun"), tref: { boxes: [{ type: "chap", track_ids: [2] }] } };
+    expect(chooseVideoTrack(fileOf(chapters, trak(2, "vide")), info(2))).toBeNull();
+    // A reference of another kind leaves the track alone.
+    const hint = { ...trak(1, "soun"), tref: { boxes: [{ type: "hint", track_ids: [2] }, { type: "chap" }] } };
+    expect(chooseVideoTrack(fileOf(hint, trak(2, "vide")), info(2))).toMatchObject({ id: 2 });
+  });
+});
+
+describe("sampleEntryCodec", () => {
+  /** A file whose track 1 has the sample entry `entry`. */
+  const fileWith = (entry: unknown): ISOFile =>
+    ({
+      moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stsd: { entries: [entry] } } } } }] },
+    }) as never;
+
+  /** A box of `type` around `body`. */
+  const box = (type: string, body: number[]): number[] => {
+    const size = 8 + body.length;
+    return [
+      size >>> 24,
+      (size >>> 16) & 255,
+      (size >>> 8) & 255,
+      size & 255,
+      ...[...type].map((c) => c.charCodeAt(0)),
+      ...body,
+    ];
+  };
+
+  /** What mp4box keeps of an mp4v entry it does not parse: the picture's 70 bytes of fields, then
+   * the boxes after them. */
+  const mp4v = (...boxes: number[][]): MP4BoxSampleEntry =>
+    ({ type: "mp4v", data: Uint8Array.from([...new Array<number>(70).fill(0), ...boxes.flat()]) }) as never;
+
+  /** An esds whose ES descriptor carries `flags` and the fields they add, with its sizes written in
+   * `sizeBytes` bytes each, ahead of a decoder configuration naming `objectType`. */
+  const esds = (objectType: number, flags = 0, sizeBytes = 1): number[] => {
+    const size = (n: number): number[] => [...new Array<number>(sizeBytes - 1).fill(0x80), n];
+    const extra = [
+      ...(flags & 0x80 ? [0, 2] : []),
+      ...(flags & 0x40 ? [3, 0x61, 0x62, 0x63] : []),
+      ...(flags & 0x20 ? [0, 3] : []),
+    ];
+    const config = [0x04, ...size(13), objectType, 0x11, ...new Array<number>(11).fill(0)];
+    const es = [0, 1, flags, ...extra, ...config];
+    return box("esds", [0, 0, 0, 0, 0x03, ...size(es.length), ...es]);
+  };
+
+  it("is the entry's own code for any entry but mp4v", () => {
+    expect(sampleEntryCodec(fileWith({ type: "jpeg", data: new Uint8Array(70) }), 1)).toBe("jpeg");
+    expect(sampleEntryCodec(fileWith({ type: "hvc1" }), 1)).toBe("hvc1");
+  });
+
+  it("reads an mp4v entry's objectTypeIndication past whatever its descriptor carries", () => {
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x6c))), 1)).toBe("mp4v.6c");
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x20, 0xe0))), 1)).toBe("mp4v.20");
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x6a, 0x40, 4))), 1)).toBe("mp4v.6a");
+    // Another box ahead of it, as QuickTime puts its pixel aspect.
+    expect(sampleEntryCodec(fileWith(mp4v(box("pasp", new Array<number>(8).fill(1)), esds(0x61))), 1)).toBe("mp4v.61");
+  });
+
+  it("is mp4v alone where the entry names no objectTypeIndication it can read", () => {
+    expect(sampleEntryCodec(fileWith({ type: "mp4v" }), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v()), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v(box("esds", [0, 0, 0, 0, 0x04, 13, 0x20]))), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v(box("esds", [0, 0, 0, 0, 0x03, 3, 0, 1, 0, 0x05, 1, 0]))), 1)).toBe("mp4v");
+    // Cut short part-way through the descriptors, a box claiming more than there is, and one claiming
+    // less than its own header.
+    for (const body of [
+      [],
+      [0x03, 3, 0, 1],
+      [0x03, 21, 0, 1, 0, 0x04],
+      [0x03, 21, 0, 1, 0x40],
+      [0x03, 5, 0, 1, 0, 0x04, 0],
+    ]) {
+      expect(sampleEntryCodec(fileWith(mp4v(box("esds", [0, 0, 0, 0, ...body]))), 1)).toBe("mp4v");
+    }
+    // A length running past the four bytes the format allows it.
+    expect(sampleEntryCodec(fileWith(mp4v(box("esds", [0, 0, 0, 0, 0x03, 0x80, 0x80, 0x80, 0x80, 3]))), 1)).toBe(
+      "mp4v",
+    );
+    expect(sampleEntryCodec(fileWith(mp4v([0, 0, 0, 0xff, 0x65, 0x73, 0x64, 0x73])), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v([0, 0, 0, 1, 0x70, 0x61, 0x73, 0x70], esds(0x20))), 1)).toBe("mp4v");
+  });
+
+  it("is none for a track with no sample entry, or none the file holds", () => {
+    expect(sampleEntryCodec(fileWith(undefined), 1)).toBeNull();
+    expect(sampleEntryCodec(fileWith({ type: "jpeg" }), 2)).toBeNull();
+    expect(sampleEntryCodec({} as ISOFile, 1)).toBeNull();
   });
 });
 
@@ -602,6 +758,37 @@ describe("extractSampleAnalysis", () => {
     it("leaves a table counting from 1, or an empty one, as mp4box reads it", () => {
       expect(extractSampleAnalysis(stssFile([1, 31, 61]), 1, 600).keyframeTimestampsSec).toEqual([0, 1, 2]);
       expect(extractSampleAnalysis(stssFile([]), 1, 600).keyframeTimestampsSec).toEqual([]);
+    });
+  });
+
+  // mp4box keeps an `stps` box it does not parse as its bytes: the version and flags, the count, then
+  // the entries, which count samples from 1. ffmpeg's open-GOP MPEG-2 in a MOV lists its GOPs' I-frames
+  // there and no other keyframe but the first in its stss.
+  describe("with a partial sync sample table", () => {
+    /** 90 frames at 30 fps, the first alone a keyframe as mp4box reads them, beside an stps box whose
+     * bytes are `words`, four to a word. */
+    function stpsFile(words: number[], cut = 0): ISOFile {
+      const entries = frames(90, 90);
+      const bytes = new Uint8Array(words.length * 4);
+      words.forEach((w, i) => new DataView(bytes.buffer).setUint32(i * 4, w));
+      const stps = { data: bytes.subarray(0, bytes.length - cut) };
+      return {
+        getTrackSamplesInfo: () => entries,
+        moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stps } } } }] },
+      } as unknown as ISOFile;
+    }
+
+    it("counts its entries as keyframes too, as ffmpeg does", () => {
+      const analysis = extractSampleAnalysis(stpsFile([0, 2, 31, 61]), 1, 600);
+      expect(analysis.keyframeTimestampsSec).toEqual([0, 1, 2]);
+      expect(analysis.gopLengths).toEqual([30, 30, 30]);
+    });
+
+    // A count past its entries reads the entries there are; a box too short for a count, none.
+    it("reads no further than its bytes go", () => {
+      expect(extractSampleAnalysis(stpsFile([0, 5, 31]), 1, 600).keyframeTimestampsSec).toEqual([0, 1]);
+      expect(extractSampleAnalysis(stpsFile([0, 1, 31], 1), 1, 600).keyframeTimestampsSec).toEqual([0]);
+      expect(extractSampleAnalysis(stpsFile([0], 1), 1, 600).keyframeTimestampsSec).toEqual([0]);
     });
   });
 

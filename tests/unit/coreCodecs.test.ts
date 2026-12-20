@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { AV1_REFUSAL, AV1_TRACK, VIDEO_TRACK } from "../fixtures/state";
-import { coreDecodeRefusal } from "../../src/lib/coreCodecs";
+import { coreDecodeRefusal, mp4HoldsAudio } from "../../src/lib/coreCodecs";
 
 describe("coreDecodeRefusal", () => {
   it("refuses AV1, as mediabunny names it, with or without a codec string", () => {
@@ -29,5 +29,27 @@ describe("coreDecodeRefusal", () => {
   it("has nothing to refuse without a video track", () => {
     expect(coreDecodeRefusal(null)).toBeNull();
     expect(coreDecodeRefusal(VIDEO_TRACK)).toBeNull();
+  });
+});
+
+// The MP4 muxer of @ffmpeg/core's FFmpeg 5.1 refuses PCM ("Could not find tag for codec pcm_s16le in
+// stream #1, codec not currently supported in container"), which a MOV holds as one sample per instant
+// of sound, and G.711 with it.
+describe("mp4HoldsAudio", () => {
+  it.each(["mp4a", "ac-3", "ec-3", "Opus", "alac", ".mp3", ".mp2"])("holds %j as it is", (entry) => {
+    expect(mp4HoldsAudio(entry)).toBe(true);
+  });
+
+  // FLAC only with `-strict -2`, which no command here passes.
+  it.each(["sowt", "twos", "in24", "in32", "fl32", "lpcm", "ipcm", "ulaw", "alaw", "fLaC", "samr", "opus", "MP4A"])(
+    "does not hold %j",
+    (entry) => {
+      expect(mp4HoldsAudio(entry)).toBe(false);
+    },
+  );
+
+  // An entry the parse could not read is not one known to fit.
+  it("does not hold audio whose sample entry is unread", () => {
+    expect(mp4HoldsAudio(null)).toBe(false);
   });
 });

@@ -46,6 +46,9 @@ declare module "mp4box" {
    */
   export interface MP4BoxSampleEntry {
     type?: string;
+    /** The entry's bytes after its eight-byte header, which mp4box keeps for an entry it does not
+     * parse (`jpeg`, `mp4v`, `sowt`, ...): a picture's or a sound's fields, then the boxes after them. */
+    data?: Uint8Array;
     btrt?: MP4BoxBitRateBox;
     /** The H.264 decoder configuration, and how many bytes (less one) give each NAL unit's length. */
     avcC?: { lengthSizeMinusOne?: number };
@@ -82,20 +85,33 @@ declare module "mp4box" {
   export interface MP4BoxTrak {
     /** `flags` & 1 is "enabled", which ffmpeg reads as the track to play by default. */
     tkhd?: { track_id?: number; flags?: number };
+    /** The tracks this one refers to, a box of ids per kind of reference: `chap` names the tracks a
+     * QuickTime movie's chapters are in. */
+    tref?: { boxes?: { type?: string; track_ids?: ArrayLike<number> }[] };
     edts?: { elst?: { entries?: MP4BoxEditListEntry[] } };
     mdia?: {
+      /** The track's own ticks per second. */
+      mdhd?: { timescale?: number };
       /** What the track holds: "vide", "soun", and so on. */
       hdlr?: { handler?: string };
       minf?: {
         stbl?: {
           stsd?: { entries?: MP4BoxSampleEntry[] };
           stss?: MP4BoxSyncSampleBox;
+          /** A partial sync sample table, which mp4box does not parse and keeps as its bytes: the
+           * version and flags, the count, then the entries, counting samples from 1. */
+          stps?: { data?: Uint8Array };
           /** The moov's own time-to-sample table, by runs of samples: empty in a fragmented file whose
            * samples are all in its fragments. */
           stts?: { sample_counts?: ArrayLike<number> };
         };
       };
     };
+    /** The sample list mp4box builds off the tables as it reads the moov (see buildTrakSampleLists),
+     * and the totals it keeps beside it. */
+    samples?: unknown[];
+    samples_duration?: number;
+    samples_size?: number;
   }
 
   export interface ISOFile {
@@ -108,6 +124,9 @@ declare module "mp4box" {
     appendBuffer(data: ArrayBuffer & { fileStart: number }): number | undefined;
     flush(): void;
     getTrackSamplesInfo(trackId: number): MP4BoxSample[];
+    /** Builds `trak`'s sample list off its tables, once for every track when the moov has been read;
+     * an own property set on the file is called in its place. */
+    buildTrakSampleLists(trak: MP4BoxTrak): void;
   }
 
   interface MP4BoxNamespace {

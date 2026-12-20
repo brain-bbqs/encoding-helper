@@ -3,7 +3,7 @@
 // have. The unit tests in tests/unit/fileLoading.test.ts cover which drags the page cancels.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { buildFixtureVideo, buildFragmentedFixtureVideo } from "../fixtures/demoVideo";
+import { buildFixtureVideo, buildFragmentedFixtureVideo, buildMjpegFixtureVideo } from "../fixtures/demoVideo";
 import { gotoDemos, loadDemo, REFERENCE_FILE_NAME } from "./demoArchive";
 
 /** What CDP's Input.dispatchDragEvent carries: the drag's data and the operations its source allows. */
@@ -131,6 +131,15 @@ test.describe("dropping onto the page", () => {
     await dropOn(page, "#dropZone .drop-full > div:first-child", fileDrag(file));
     await expect(page.locator("#errorMsg")).toHaveText(/^No frame of this file can be read: every fragment points/);
     await expect(page.locator("#app")).toBeHidden();
+  });
+
+  // ffmpeg's QuickTime Motion JPEG, the demo set's MJPEG file: mp4box lists no video track for its
+  // `jpeg` sample entry, and the file was refused with "No video track found in this file.".
+  test("loads a Motion JPEG MOV, whose video mp4box lists no track for", async ({ page }) => {
+    await dropFile(page, buildMjpegFixtureVideo());
+    await expect(page.locator("#miniName")).toHaveText("demo-mjpeg.mov");
+    await expect(page.locator("#errorMsg")).toBeHidden();
+    await expect(overviewDuration(page)).toHaveText(/^6\.0\d\d s$/);
   });
 
   test("puts a link dropped on the URL box into the box", async ({ page }) => {

@@ -221,7 +221,9 @@ export function buildFfmpegArgs(
   if (filters.length) args.push("-vf", filters.join(","));
   if (options.stretchSeconds != null) args.push("-t", ffmpegSeconds(options.stretchSeconds));
   if (cliState.faststart) args.push("-movflags", "+faststart");
-  if (cliState.audioMode === "copy") args.push("-c:a", "copy");
+  // Kept: copied as it is where the MP4 holds it, and encoded to AAC (at ffmpeg's own rate) where it
+  // does not, which ffmpeg would otherwise refuse to write at all.
+  if (cliState.audioMode === "copy") args.push("-c:a", info.audioFitsMp4 === false ? "aac" : "copy");
   else args.push("-an");
   args.push(outName || encodedFileName("MP4"));
   return args;

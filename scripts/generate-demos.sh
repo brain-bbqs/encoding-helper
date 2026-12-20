@@ -359,7 +359,7 @@ demo codec no vp8 webm \
 
 demo codec yes mjpeg mov \
   "Motion JPEG: every frame independent" \
-  "Each frame is its own JPEG, so seeking is instant everywhere and file size is enormous. The scientific-camera default that GOP compression exists to replace; with PCM audio, as cameras write it." \
+  "Each frame is its own JPEG, so every frame is a keyframe and the file is enormous. The scientific-camera default that GOP compression exists to replace, with PCM audio as cameras write it. Browsers cannot decode it, so the app inspects and re-encodes it with ffmpeg (its audio to AAC) but cannot show its frames or seek-test it." \
   -- -i "$SRC" $STRIP -c:v mjpeg -q:v 6 -pix_fmt yuvj420p -c:a pcm_s16le
 
 demo codec no ffv1lossless mkv \
