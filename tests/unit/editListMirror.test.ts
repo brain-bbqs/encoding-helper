@@ -9,9 +9,15 @@
 
 import { ALL_FORMATS, BlobSource, EncodedPacketSink, Input } from "mediabunny";
 import { describe, expect, it } from "vitest";
-import { ChunkedSource } from "../../src/lib/chunkedSource";
-import { extractSampleAnalysis, parseWithMp4Box } from "../../src/lib/mp4boxParser";
-import { COMPOSITION_DELAY_TICKS, FRAME_TICKS, type Mp4Edit, TIMESCALE, writeVideoMp4 } from "../fixtures/mp4Writer";
+import {
+  FIRST_FRAME_TICKS as FIRST,
+  FRAME_TICKS,
+  type Mp4Edit,
+  mp4Edit as edit,
+  TIMESCALE,
+  writeVideoMp4,
+} from "../fixtures/mp4Writer";
+import { analysisOfMp4, mp4File } from "./helpers/mp4Files";
 
 interface Times {
   /** Every frame's time, in presentation order. */
@@ -21,15 +27,9 @@ interface Times {
 
 const ascending = (a: number, b: number): number => a - b;
 
-function fileOf(bytes: Uint8Array<ArrayBuffer>): File {
-  return new File([bytes], "edited.mp4", { type: "video/mp4" });
-}
-
 /** The times the app reads off the file at load. */
 async function appTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
-  const { mp4boxFile, info } = await parseWithMp4Box(ChunkedSource.fromFile(fileOf(bytes)));
-  const track = info.videoTracks[0];
-  const analysis = extractSampleAnalysis(mp4boxFile, track.id, track.timescale);
+  const analysis = await analysisOfMp4(bytes);
   return {
     frames: analysis.samples.map((s) => s.ctsSec).sort(ascending),
     keyframes: analysis.keyframeTimestampsSec,
@@ -38,7 +38,7 @@ async function appTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
 
 /** The times mediabunny gives the same file's packets, which the A/B window decodes by. */
 async function mediabunnyTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
-  const input = new Input({ source: new BlobSource(fileOf(bytes)), formats: ALL_FORMATS });
+  const input = new Input({ source: new BlobSource(mp4File(bytes)), formats: ALL_FORMATS });
   const track = await input.getPrimaryVideoTrack();
   const frames: number[] = [];
   const keyframes: number[] = [];
@@ -49,15 +49,6 @@ async function mediabunnyTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
   input.dispose();
   return { frames: frames.sort(ascending), keyframes: keyframes.sort(ascending) };
 }
-
-/** One edit: `segmentDuration` in the movie's 1000ths of a second, `mediaTime` in the track's
- * 15360ths, at `rate` (16.16 fixed point). */
-function edit(segmentDuration: number, mediaTime: number, rate = 0x10000): Mp4Edit {
-  return { segmentDuration, mediaTime, rate };
-}
-
-/** Where the first frame sits in the media: x264's two-frame delay. */
-const FIRST = COMPOSITION_DELAY_TICKS;
 
 // Each list with the time the app shows the first frame at under it, which says the list reached
 // both readers rather than both passing over a box they could not read.

@@ -85,7 +85,9 @@ export interface SampleAnalysis {
   /**
    * The times ffmpeg's seek finds those same keyframes by, in the same order: their decode times,
    * which on B-frame files without an edit list come a couple of frames before they are shown, and
-   * which a seek has to be past to start on the keyframe (see buildCutArgs).
+   * which a seek has to be past to start on the keyframe (see buildCutArgs). On a file cut with its
+   * edit list ignored (see rawShiftSec), their decode times on the file's raw clock, each held back by
+   * the decode lag (see decodeLagSec), less that shift.
    */
   keyframeSeekTimesSec: number[];
   /**
@@ -103,6 +105,32 @@ export interface SampleAnalysis {
    * extractSampleAnalysis).
    */
   unreadableFromSec: number | null;
+  /**
+   * The times (see SampleInfo.ctsSec) of the frames ffmpeg's decoder hands over reading the file with
+   * its edit list ignored, in the order they are shown: every frame, those an edit list puts before
+   * zero included, from the first one it can start on (see framesDecodedFrom). A stretch with no
+   * keyframe to cut it out at starts on one of these and is trimmed out of the whole video by its
+   * place among them (see buildTrimArgs). Empty where two frames share a time, which leaves no place.
+   * Counted from the file's first frame where stretches are cut instead, which never use them.
+   */
+  frameTimesSec: number[];
+  /**
+   * Null for a file whose edit list ffmpeg reads as mediabunny does, or that has none. For one it
+   * reads otherwise (several edits, an edit at another rate, of no length or ending before the last
+   * frame, see ffmpegReadsEditListAlike), how many seconds ahead of its time here every frame is on
+   * the file's raw clock, the one ffmpeg reads it by with the list ignored: stretches have their video
+   * cut out of it on that clock (see buildCutArgs).
+   */
+  rawShiftSec: number | null;
+}
+
+/**
+ * Where ffmpeg's decoder starts handing frames over: the frame's place in decode order, and whether
+ * it leaves out the frames decoded after it but shown before it (see decodeStartOf).
+ */
+export interface DecodeStart {
+  index: number;
+  open: boolean;
 }
 
 /** A flattened, serializable node in the MP4 box/atom tree. */
@@ -153,11 +181,15 @@ export interface CliState {
   customScale: number;
 }
 
-/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding). */
+/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding), and
+ * whether the audio a copy keeps fits the MP4 every encode writes. */
 export interface VideoInfo {
   fps: number | null;
   width: number;
   height: number;
+  /** False where it does not (see AppState.audioFitsMp4), which has the audio encoded to AAC rather
+   * than copied; left out, it fits. */
+  audioFitsMp4?: boolean;
 }
 
 /** The two axes every matrix sweep covers: a quality level and an x264 preset. */
@@ -357,6 +389,31 @@ export interface AppState {
    * the file, such as its bitrates, are taken over this.
    */
   wholeDuration: number | null;
+  /** See SampleAnalysis.frameTimesSec. */
+  frameTimesSec: number[];
+  /** See SampleAnalysis.rawShiftSec. */
+  rawShiftSec: number | null;
+  /** The id of the video track the tabs read (see chooseVideoTrack), which a trim maps (see
+   * buildTrimArgs). */
+  videoTrackId: number | null;
+  /** The id of the audio track ffmpeg copies when it picks one itself, or null for a file with no
+   * audio (see defaultAudioTrackId). */
+  audioTrackId: number | null;
+  /**
+   * Whether the MP4 every encode writes holds that audio as it is (see mp4HoldsAudio), true for a file
+   * with none. Where it does not (a MOV's PCM or G.711), every encode turns it into AAC rather than
+   * copying it, which ffmpeg refuses to write.
+   */
+  audioFitsMp4: boolean;
+  /**
+   * The container a stretch is copied out of the source into ahead of its encodes (see segmentRun's
+   * cutSnippets): an MP4 where the video and the audio both fit one, and a MOV where either may not
+   * (see cutContainerFor). ffmpeg's MP4 muxer refuses ProRes, DNxHR, PCM, G.711 and more, all of which
+   * its MOV muxer takes, and its MOV muxer refuses the Opus and Vorbis an MP4 holds. FLAC goes into
+   * neither (the MOV muxer refuses it, and FFmpeg 5.1 writes it into an MP4 only as an experimental
+   * feature), so such a file's cuts fail.
+   */
+  cutContainer: "mp4" | "mov";
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }

@@ -146,10 +146,24 @@ describe("samplePicker", () => {
     await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(30));
   });
 
-  it("takes the second asked for when the file has no keyframe a stretch can start on", () => {
+  it("takes the second asked for when the file has no keyframe a stretch can start on, nor frames to snap to", () => {
     state.keyframeTimestampsSec = [-5];
     sampledEncode.sampleStart = 10;
     expect(picker().window().startSeconds).toBe(10);
+  });
+
+  // Nothing to cut at, so the stretch is trimmed out of the whole video by its frames (see
+  // stretchStart): the preview and the run start on the frame on screen at the band's start.
+  it("starts on the frame on screen at the band's start where the file has no keyframe to cut at", async () => {
+    state.keyframeTimestampsSec = [-5];
+    state.frameTimesSec = Array.from({ length: 400 }, (_, i) => i * 0.25 - 0.1);
+    sampledEncode.sampleStart = 10.2;
+    const p = picker();
+    expect(p.window().startSeconds).toBe(41 * 0.25 - 0.1);
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(41 * 0.25 - 0.1));
+    // A band at zero starts on the first frame shown, never on one before zero.
+    sampledEncode.sampleStart = 0;
+    expect(picker().window().startSeconds).toBe(0.25 - 0.1);
   });
 
   it("centres the window where the bare track was pressed", () => {

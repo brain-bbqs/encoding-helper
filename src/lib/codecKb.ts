@@ -1,7 +1,8 @@
 // Codec knowledge base: infers codec family from mediabunny's short codec id (the same identifiers
 // it accepts in Conversion's `codec:` option) and parses profile/level/tier out of the RFC 6381 codec
-// parameter string (e.g. "avc1.640028") when the format is known. What each codec *is* reads out of
-// CODEC_DESCRIPTIONS in lib/explainers, with the rest of the app's copy.
+// parameter string (e.g. "avc1.640028") when the format is known. A codec mediabunny names none of is
+// known by the sample entry it is stored under instead (see describeSampleEntry). What each codec *is*
+// reads out of CODEC_DESCRIPTIONS in lib/explainers, with the rest of the app's copy.
 
 import { CODEC_DESCRIPTIONS, PCM_DESCRIPTION } from "./explainers";
 import type { CodecDetail, CodecInfo } from "./types";
@@ -179,7 +180,107 @@ const CODEC_KB: Partial<Record<string, CodecKbEntry>> = {
     year: 1972,
     description: CODEC_DESCRIPTIONS.alaw,
   },
+  // Video codecs mediabunny names none of, under the knowledge base's own ids (see
+  // SAMPLE_ENTRIES). Motion JPEG has no one standard to date it by.
+  mjpeg: {
+    family: "Motion JPEG",
+    fullName: "Motion JPEG",
+    year: null,
+    description: CODEC_DESCRIPTIONS.mjpeg,
+  },
+  mpeg4: {
+    family: "MPEG-4 Part 2",
+    fullName: "MPEG-4 Visual",
+    year: 1999,
+    description: CODEC_DESCRIPTIONS.mpeg4,
+  },
+  mpeg2: {
+    family: "MPEG-2 Video",
+    fullName: "MPEG-2 Part 2 (H.262)",
+    year: 1995,
+    description: CODEC_DESCRIPTIONS.mpeg2,
+  },
+  mpeg1: {
+    family: "MPEG-1 Video",
+    fullName: "MPEG-1 Part 2",
+    year: 1993,
+    description: CODEC_DESCRIPTIONS.mpeg1,
+  },
+  h263: {
+    family: "H.263",
+    fullName: "H.263",
+    year: 1996,
+    description: CODEC_DESCRIPTIONS.h263,
+  },
+  dnxhd: {
+    family: "Avid DNxHD / DNxHR",
+    fullName: "Avid DNxHD / DNxHR",
+    year: 2004,
+    description: CODEC_DESCRIPTIONS.dnxhd,
+  },
+  png: {
+    family: "PNG",
+    fullName: "Portable Network Graphics",
+    year: 1996,
+    description: CODEC_DESCRIPTIONS.png,
+  },
+  qtrle: {
+    family: "QuickTime Animation",
+    fullName: "QuickTime Animation (RLE)",
+    year: 1991,
+    description: CODEC_DESCRIPTIONS.qtrle,
+  },
+  theora: {
+    family: "Theora",
+    fullName: "Theora",
+    year: 2004,
+    description: CODEC_DESCRIPTIONS.theora,
+  },
+  jpeg2000: {
+    family: "JPEG 2000",
+    fullName: "JPEG 2000",
+    year: 2000,
+    description: CODEC_DESCRIPTIONS.jpeg2000,
+  },
 };
+
+/** `prefix` followed by each of `suffixes`: the codes QuickTime gives one family's variants. */
+const family = (prefix: string, suffixes: string): string[] => [...suffixes].map((c) => prefix + c);
+
+/**
+ * The sample entries (see sampleEntryCodec) each codec mediabunny names none of is stored under, by
+ * the knowledge base's id: QuickTime's four-character codes as ffmpeg reads them (isom.c), and an MP4's
+ * `mp4v` with the objectTypeIndication its esds gives (ISO/IEC 14496-1's table, as RFC 6381 writes it).
+ * ProRes needs none: mediabunny names it.
+ */
+const SAMPLE_ENTRIES: Record<string, string[]> = {
+  mjpeg: ["jpeg", "mjpa", "mjpb", "AVDJ", "dmb1", "mp4v.6c"],
+  mpeg4: ["mp4v.20"],
+  mpeg2: [
+    "m2v1",
+    "mp2v",
+    "AVmp",
+    ...family("hdv", "123456789a"),
+    ...family("xd5", "123456789abcdef"),
+    ...family("xdv", "123456789abcdef"),
+    "xdhd",
+    "xdh2",
+    ...["mx3n", "mx3p", "mx4n", "mx4p", "mx5n", "mx5p"],
+    ...family("mp4v.6", "012345"),
+  ],
+  mpeg1: ["m1v1", "m1v ", "mp4v.6a"],
+  h263: ["s263", "h263", "H263"],
+  dnxhd: ["AVdh", "AVdn"],
+  png: ["png ", "mp4v.6d"],
+  qtrle: ["rle "],
+  theora: ["theo"],
+  jpeg2000: ["mjp2", "mp4v.6e"],
+};
+
+/** The codec stored under each sample entry in SAMPLE_ENTRIES, looked up the other way. */
+const SAMPLE_ENTRY_CODECS = new Map(
+  Object.entries(SAMPLE_ENTRIES).flatMap(([codec, entries]) => entries.map((entry) => [entry, codec] as const)),
+);
 
 export function describeCodec(shortCodec: string | null | undefined, codecString: string | null): CodecInfo | null {
   if (!shortCodec) return null;
@@ -203,4 +304,12 @@ export function describeCodec(shortCodec: string | null | undefined, codecString
     description: info.description,
     details: info.parse?.(codecString) ?? [],
   };
+}
+
+/**
+ * What the codec stored under the sample entry `entry` (see sampleEntryCodec) is, for a track
+ * mediabunny names no codec for: null for an entry the knowledge base has nothing on.
+ */
+export function describeSampleEntry(entry: string | null): CodecInfo | null {
+  return describeCodec(entry == null ? null : SAMPLE_ENTRY_CODECS.get(entry), entry);
 }

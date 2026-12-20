@@ -37,9 +37,18 @@ describe("seekSummary", () => {
     expect(summary).toEqual({ avgDist: 1, avgDecode: 20, maxDecode: 30 });
   });
 
-  it("counts a timestamp with no keyframe before it as no distance rather than skipping it", () => {
-    const summary = seekSummary([seekResult({ dist: null, decodeMs: 10 }), seekResult({ dist: 1, decodeMs: 10 })]);
-    expect(summary.avgDist).toBe(0.5);
+  // A timestamp before the first keyframe has no distance to one, which is not a distance of zero:
+  // counted as one, it pulled a late-starting file's average down.
+  it("averages the distances over the timestamps that have one", () => {
+    const summary = seekSummary([seekResult({ dist: null, decodeMs: 10 }), seekResult({ dist: 1, decodeMs: 30 })]);
+    expect(summary).toEqual({ avgDist: 1, avgDecode: 20, maxDecode: 30 });
+  });
+
+  // A file with no keyframe table: every distance is missing, and so is their average, rather than
+  // an average of 0.000 s that says a keyframe is always right there.
+  it("has no average distance when no timestamp has one, while still timing the decodes", () => {
+    const summary = seekSummary([seekResult({ dist: null, decodeMs: 10 }), seekResult({ dist: null, decodeMs: 20 })]);
+    expect(summary).toEqual({ avgDist: null, avgDecode: 15, maxDecode: 20 });
   });
 
   // Nothing to average and no worst decode to name, rather than NaN and -Infinity.

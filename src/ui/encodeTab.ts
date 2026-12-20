@@ -12,7 +12,7 @@ import { cmdBlock, section, teachBox } from "../lib/dom";
 import { claimEncoder, holdsEncoder, releaseEncoder } from "../lib/encoderRun";
 import { REENCODE_INTRO, SCALER_INFO, X264_PRESET_INFO } from "../lib/explainers";
 import { cliSettings, MATRIX_PRESETS } from "../lib/qualityMatrix";
-import { cli, currentVideoInfo, sampledEncode, videoTrackInfo } from "../lib/state";
+import { audioTrackInfo, cli, currentVideoInfo, sampledEncode, videoTrackInfo } from "../lib/state";
 import type { SampleWindow, TrackInfo } from "../lib/types";
 import { loadEncodedIntoAB } from "./abPanel";
 import { inBrowserEncodeSection } from "./inBrowserEncode";
@@ -53,6 +53,14 @@ function checkField(id: string, label: string, checked: boolean): { field: HTMLD
   labelEl.append(input, document.createTextNode(label));
   field.append(labelEl);
   return { field, input };
+}
+
+/** Why the builder encodes the loaded file's audio to AAC rather than copying it (see
+ * AppState.audioFitsMp4), naming its codec where the knowledge base can. */
+function audioToAacNote(): string {
+  const family = audioTrackInfo()?.codecInfo?.family;
+  const audio = family ? `${family} audio` : "This file's audio";
+  return `${audio} cannot be copied into an MP4, so it is encoded to AAC instead.`;
 }
 
 /** The builder card's title, which the Full Analysis document heads the command with as well. */
@@ -148,16 +156,20 @@ export function renderEncodeTab(panel: HTMLElement): void {
   form.append(row2);
 
   const row3 = h("div", "row");
+  // Keeping audio the MP4 cannot hold as it is means encoding it to AAC (see buildFfmpegArgs), which
+  // the option says rather than "Copy", and the line under it says why.
+  const fits = info.audioFitsMp4 !== false;
   const { field: audioField, select: audioSelect } = fieldSelect(
     "cliAudio",
     "Audio",
     [
-      ["copy", "Copy"],
+      ["copy", fits ? "Copy" : "Encode to AAC"],
       ["strip", "Strip (-an)"],
     ],
     cli.audioMode,
   );
   audioField.classList.add("field-compact");
+  if (!fits) audioField.append(h("p", "field-note", audioToAacNote()));
   row3.append(audioField);
   const { field: fpsField, input: fpsInput } = fieldNumber(
     "cliFps",
