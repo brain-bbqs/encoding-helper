@@ -181,11 +181,15 @@ export interface CliState {
   customScale: number;
 }
 
-/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding). */
+/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding), and
+ * whether the audio a copy keeps fits the MP4 every encode writes. */
 export interface VideoInfo {
   fps: number | null;
   width: number;
   height: number;
+  /** False where it does not (see AppState.audioFitsMp4), which has the audio encoded to AAC rather
+   * than copied; left out, it fits. */
+  audioFitsMp4?: boolean;
 }
 
 /** The two axes every matrix sweep covers: a quality level and an x264 preset. */
@@ -389,11 +393,27 @@ export interface AppState {
   frameTimesSec: number[];
   /** See SampleAnalysis.rawShiftSec. */
   rawShiftSec: number | null;
-  /** The id of the video track the tabs read (the first), which a trim maps (see buildTrimArgs). */
+  /** The id of the video track the tabs read (see chooseVideoTrack), which a trim maps (see
+   * buildTrimArgs). */
   videoTrackId: number | null;
   /** The id of the audio track ffmpeg copies when it picks one itself, or null for a file with no
    * audio (see defaultAudioTrackId). */
   audioTrackId: number | null;
+  /**
+   * Whether the MP4 every encode writes holds that audio as it is (see mp4HoldsAudio), true for a file
+   * with none. Where it does not (a MOV's PCM or G.711), every encode turns it into AAC rather than
+   * copying it, which ffmpeg refuses to write.
+   */
+  audioFitsMp4: boolean;
+  /**
+   * The container a stretch is copied out of the source into ahead of its encodes (see segmentRun's
+   * cutSnippets): an MP4 where the video and the audio both fit one, and a MOV where either may not
+   * (see cutContainerFor). ffmpeg's MP4 muxer refuses ProRes, DNxHR, PCM, G.711 and more, all of which
+   * its MOV muxer takes, and its MOV muxer refuses the Opus and Vorbis an MP4 holds. FLAC goes into
+   * neither (the MOV muxer refuses it, and FFmpeg 5.1 writes it into an MP4 only as an experimental
+   * feature), so such a file's cuts fail.
+   */
+  cutContainer: "mp4" | "mov";
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }

@@ -449,7 +449,9 @@ function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
     startVideoAtZero: true,
     stretchSeconds: windows[0]?.seconds,
   });
-  const cuts = windows.flatMap((w) => buildCutArgs(w, state, "in.mp4", "cut.mp4"));
+  // Into the container the file's stretches are copied into (see AppState.cutContainer), so a square
+  // remembered over cuts ffmpeg could not write is measured again.
+  const cuts = windows.flatMap((w) => buildCutArgs(w, state, "in.mp4", `cut.${state.cutContainer}`));
   return measurementKey(checksum, [...args, ...cuts], windows);
 }
 

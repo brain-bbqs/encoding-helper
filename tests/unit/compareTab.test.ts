@@ -1585,6 +1585,41 @@ describe("running the sweep", () => {
     },
   );
 
+  // PCM in a MOV is cut into a MOV and encoded to AAC (see AppState.cutContainer and audioFitsMp4),
+  // so a square is remembered under those cuts and that encode: one remembered over cuts into an MP4,
+  // which ffmpeg.wasm refused to write, is measured again.
+  it.each([
+    { into: "mov", fromCache: true, bytes: 999 },
+    { into: "mp4", fromCache: false, bytes: 300 },
+  ])(
+    "reads a square of PCM in a MOV back only over its cuts into a MOV ($into)",
+    async ({ into, fromCache, bytes }) => {
+      loadClip();
+      state.cutContainer = "mov";
+      state.audioFitsMp4 = false;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+        startVideoAtZero: true,
+        stretchSeconds: 2,
+      });
+      expect(encode.slice(-3)).toEqual(["-c:a", "aac", "video-reencoded.mp4"]);
+      const cut = buildCutArgs(window, state, "in.mp4", `cut.${into}`);
+      const key = measurementKey(await videoChecksum(state.source!), [...encode, ...cut], [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
+
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.
   it("keeps the sweep going past a square that fails, then encodes it on its own when clicked", async () => {

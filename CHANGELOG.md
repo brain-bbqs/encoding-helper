@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.35
+
+#### 🐛 Bug Fix
+
+- Motion JPEG, ProRes, MPEG-2 and other MOV and MP4 videos now open, PCM audio now encodes, and multi-track files show the tracks ffmpeg encodes ([#112](https://github.com/brain-bbqs/encoding-helper/pull/112))
+
 ## 1.5.34
 
 #### 🐛 Bug Fix

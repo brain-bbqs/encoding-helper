@@ -10,10 +10,12 @@ import { readSrcFromUrl, writeSrcToUrl } from "../lib/appUrl";
 import { resetIcon } from "@brain-bbqs/ui";
 import { ChunkedSource } from "../lib/chunkedSource";
 import { carriesFiles, refuseStrayFileDrops } from "../lib/fileDrags";
+import { cutContainerFor, mp4HoldsAudio } from "../lib/coreCodecs";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { loadMediabunnyMetadata } from "../lib/mediabunnyMeta";
 import {
   canCutStretches,
+  chooseVideoTrack,
   defaultAudioTrackId,
   detectFaststart,
   extractBoxTree,
@@ -22,6 +24,8 @@ import {
   framesDecodedFrom,
   nalLayout,
   parseWithMp4Box,
+  sampleEntryCodec,
+  trackNumber,
   withoutKeyframes,
 } from "../lib/mp4boxParser";
 import type { NalLayout } from "../lib/nalUnits";
@@ -193,12 +197,12 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     stillWanted();
     const boxes = extractBoxTree(mp4boxFile);
 
-    if (info.videoTracks.length === 0) {
+    const video = chooseVideoTrack(mp4boxFile, info);
+    if (!video) {
       throw new Error("No video track found in this file.");
     }
-    const videoTrackId = info.videoTracks[0].id;
-    const timescale = info.videoTracks[0].timescale;
-    const parsed = extractSampleAnalysis(mp4boxFile, videoTrackId, timescale);
+    const videoTrackId = video.id;
+    const parsed = extractSampleAnalysis(mp4boxFile, videoTrackId, video.timescale);
     const unreadableFrom = parsed.unreadableFromSec;
     if (unreadableFrom != null && nothingReadable(parsed.samples, unreadableFrom)) {
       throw new Error(
@@ -207,20 +211,27 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
       );
     }
     const declaredVideoBitrate = extractDeclaredBitrate(mp4boxFile, videoTrackId);
+    const audioTrackId = defaultAudioTrackId(mp4boxFile);
+    const audioFitsMp4 = audioTrackId == null || mp4HoldsAudio(sampleEntryCodec(mp4boxFile, audioTrackId));
 
     setLoadingUi(els, "Reading metadata (mediabunny)…");
     const mb = await ensureMediabunny();
     stillWanted();
     const mbSource = mediabunnySource(mb, media, zeroBasedStssPatch(mp4boxFile, videoTrackId));
     unclaimed = new mb.Input({ source: mbSource, formats: mb.ALL_FORMATS });
-    const meta = await loadMediabunnyMetadata(unclaimed);
+    const videoEntry = sampleEntryCodec(mp4boxFile, videoTrackId);
+    const meta = await loadMediabunnyMetadata(
+      unclaimed,
+      { number: video.number, sampleEntry: videoEntry },
+      audioTrackId == null ? null : trackNumber(mp4boxFile, audioTrackId),
+    );
     // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
     // mediabunny counts the frames after it, which no reader decodes. It is past zero and has a frame
     // shown before it (see nothingReadable), so what is left is more than no time.
     const cut = unreadableFrom != null && unreadableFrom < meta.duration;
     const duration = cut ? unreadableFrom : meta.duration;
-    const video = await readVideo(mb, meta, parsed, nalLayout(mp4boxFile, videoTrackId), duration);
-    const analysis = video.analysis;
+    const read = await readVideo(mb, meta, parsed, nalLayout(mp4boxFile, videoTrackId), duration);
+    const analysis = read.analysis;
     stillWanted();
 
     // All in one go, after the last await: the state names a file only once that file has loaded,
@@ -241,10 +252,12 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.frameTimesSec = analysis.frameTimesSec;
     state.rawShiftSec = analysis.rawShiftSec;
     state.videoTrackId = videoTrackId;
-    state.audioTrackId = defaultAudioTrackId(mp4boxFile);
+    state.audioTrackId = audioTrackId;
+    state.audioFitsMp4 = audioFitsMp4;
+    state.cutContainer = cutContainerFor({ listed: video.listed, entry: videoEntry }, audioFitsMp4);
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
-    state.originalUndecodable = video.undecodable;
+    state.originalUndecodable = read.undecodable;
     state.format = meta.format;
     state.mimeType = meta.mimeType;
     state.duration = duration;

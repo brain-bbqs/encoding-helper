@@ -226,12 +226,14 @@ export function canCutSnippets(): boolean {
  * Named for the loaded file and the seconds it holds, so a later run over the same stretch finds it
  * already there, and a different video can never be handed one of the last one's cuts. Read off the
  * loaded source rather than off any bytes in hand, so the name is the same whether or not the file
- * has been fetched yet, which is what lets a run decide it needs no fetch at all.
+ * has been fetched yet, which is what lets a run decide it needs no fetch at all. Its extension is
+ * the container the file's stretches are copied into, which ffmpeg writes by it (see
+ * AppState.cutContainer).
  */
 function snippetName(window: SampleWindow): string {
   const source = state.source;
   const stamp = `${window.startSeconds.toFixed(3)}_${window.seconds.toFixed(3)}`;
-  return `et_snip_${hashName(`${source?.name ?? ""}:${source?.size ?? 0}`)}_${stamp}.mp4`;
+  return `et_snip_${hashName(`${source?.name ?? ""}:${source?.size ?? 0}`)}_${stamp}.${state.cutContainer}`;
 }
 
 /** A short, stable id for a file, so two different videos cannot share a cut stretch's name. */
