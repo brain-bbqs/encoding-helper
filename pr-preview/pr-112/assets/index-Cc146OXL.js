@@ -5,7 +5,7 @@ import{r as e}from"./rolldown-runtime-XKyaHtl9.js";import{t}from"./mp4box-CqdmV6
 
 #### 🐛 Bug Fix
 
-- Motion JPEG, ProRes, MPEG-2 and other MOV and MP4 videos now open, PCM audio now encodes, and multi-track files show the tracks ffmpeg encodes ([#PR](https://github.com/brain-bbqs/encoding-helper/pull/PR))
+- Motion JPEG, ProRes, MPEG-2 and other MOV and MP4 videos now open, PCM audio now encodes, and multi-track files show the tracks ffmpeg encodes ([#112](https://github.com/brain-bbqs/encoding-helper/pull/112))
 
 ## 1.5.34
 
