@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.36
+
+#### 🏠 Internal
+
+- Updated cross-spawn, a build dependency, to 7.1.2 ([#102](https://github.com/brain-bbqs/encoding-helper/pull/102))
+
 ## 1.5.35
 
 #### 🐛 Bug Fix
