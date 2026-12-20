@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  AV1_ENCODE_LOG,
+  AV1_EXIT_REASON,
+  LEFTOVER_ERRORS_CUT_LOG,
+  UNKNOWN_CODEC_CUT_LOG,
+} from "../fixtures/ffmpegLogs";
+import {
   createFfmpegWorker,
   defaultFfmpegWorker,
+  describeFfmpegExit,
+  exitReasonOf,
   parseFfmpegTimeSeconds,
   runFfmpegEncode,
 } from "../../src/lib/ffmpegEngine";
@@ -39,6 +47,14 @@ const core = vi.hoisted(() => ({
   execError: null as unknown,
   /** What an exec that runs to the end resolves with, as the real core does: ffmpeg's exit code. */
   exitCode: 0,
+  /** What every exec prints to its core's log, line by line, before it exits. */
+  execLog: [] as readonly string[],
+  /**
+   * Whether a core that has run an exec exiting non-zero exits 69 from every exec after it, as the
+   * real core was measured to: FFmpeg's count of frames that failed to decode outlives a run, so a
+   * cut after an AV1 encode wrote all of its output and still exited 69.
+   */
+  leaky: false,
   deleteError: null as unknown,
 }));
 
@@ -56,8 +72,12 @@ vi.mock("@ffmpeg/ffmpeg", () => {
     /** The load still in flight, which terminate() fails with the library's words, as the real
      * client fails every call it is still waiting on. */
     private pending: ((err: Error) => void)[] = [];
+    /** This core's own log handler, which its execs print through. */
+    private log: ((ev: LogEvent) => void) | null = null;
+    /** Whether an exec of this core has exited non-zero (see `core.leaky`). */
+    private failed = false;
     on(event: string, handler: ((ev: LogEvent) => void) | ((ev: ProgressEvent) => void)): void {
-      if (event === "log") core.onLog = handler as (ev: LogEvent) => void;
+      if (event === "log") this.log = core.onLog = handler as (ev: LogEvent) => void;
       if (event === "progress") core.onProgress = handler as (ev: ProgressEvent) => void;
     }
     load(): Promise<void> {
@@ -74,6 +94,8 @@ vi.mock("@ffmpeg/ffmpeg", () => {
       core.closed.push(this.id);
       for (const reject of this.pending) reject(new Error("called FFmpeg.terminate()"));
       this.pending = [];
+      // The filesystem lives in the worker, which goes with the core.
+      core.files.clear();
     }
     writeFile(path: string, data: Uint8Array): Promise<void> {
       // The real client posts the array to its worker with the buffer in the transfer list, which
@@ -86,10 +108,13 @@ vi.mock("@ffmpeg/ffmpeg", () => {
     exec(args: string[]): Promise<number> {
       core.execs.push(args);
       if (core.execError) return Promise.reject(core.execError);
+      for (const message of core.execLog) this.log?.({ message });
       // A finished run leaves its output, the last argument, in the filesystem, as the real core does,
       // and so does one that gave up part-way: what it wrote before stopping is still there.
       core.files.add(args[args.length - 1]);
-      return Promise.resolve(core.exitCode);
+      const code = core.leaky && this.failed ? 69 : core.exitCode;
+      if (code !== 0) this.failed = true;
+      return Promise.resolve(code);
     }
     readFile(): Promise<Uint8Array> {
       core.reads++;
@@ -180,13 +205,17 @@ describe("the core's virtual filesystem", () => {
     expect(core.files.size).toBe(0);
   });
 
-  // The whole-file encode: one ffmpeg gave up on is a failure, not an output to save.
-  it("fails a one-shot encode ffmpeg exits non-zero from, and still drops both files", async () => {
+  // The whole-file encode: one ffmpeg gave up on is a failure, not an output to save, and the core it
+  // ran on is replaced, files and all, rather than left to fail the next encode (see "a pooled core").
+  it("fails a one-shot encode ffmpeg exits non-zero from, and replaces the core it ran on", async () => {
     core.exitCode = 1;
     await expect(runFfmpegEncode(ARGS, "in.mp4", new Uint8Array([1, 2, 3, 4]), "out.mp4")).rejects.toThrow(
       /^ffmpeg exited with code 1$/,
     );
+    expect(core.reads).toBe(0);
+    expect(core.terminated).toBe(1);
     expect(core.files.size).toBe(0);
+    expect(defaultFfmpegWorker.has("in.mp4")).toBe(false);
   });
 });
 
@@ -209,6 +238,8 @@ function resetCore(): void {
   core.loadError = null;
   core.execError = null;
   core.exitCode = 0;
+  core.execLog = [];
+  core.leaky = false;
   core.deleteError = null;
 }
 
@@ -378,35 +409,42 @@ describe("a pooled core", () => {
 
   // ffmpeg reports what it refused by its exit code rather than by rejecting, and a cut it gave up on
   // part-way leaves an output behind: recorded as held, a later run would skip the cut and read that.
-  it("fails a run-to-file ffmpeg exits non-zero from, keeping nothing of its output", async () => {
+  // The core goes with it: FFmpeg's own state outlives a run in it, so a failed run left the next ones
+  // on that core failing too (see "a core that has failed a run").
+  it("fails a run-to-file ffmpeg exits non-zero from, replacing the core and everything it held", async () => {
     const worker = createFfmpegWorker(1);
     await worker.ensureInput("in.mp4", INPUT);
     core.exitCode = 1;
     await expect(worker.runToFile(ARGS, "out.mp4")).rejects.toThrow(/^ffmpeg exited with code 1$/);
     expect(worker.has("out.mp4")).toBe(false);
     expect(core.files.has("out.mp4")).toBe(false);
-    // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
-    expect(core.terminated).toBe(0);
-    expect(worker.has("in.mp4")).toBe(true);
+    expect(core.closed).toEqual([0]);
+    expect(worker.has("in.mp4")).toBe(false);
+    core.exitCode = 0;
+    await worker.ensureInput("in.mp4", INPUT);
+    await worker.runToFile(ARGS, "out.mp4");
+    expect(core.built).toBe(2);
+    expect(worker.has("out.mp4")).toBe(true);
   });
 
   // The same for a run whose output is read back: what ffmpeg left of an encode it gave up on
   // part-way is not the encode, and read back it was saved or measured as if it were.
-  it("fails a run ffmpeg exits non-zero from, reading nothing back and keeping nothing of its output", async () => {
+  it("fails a run ffmpeg exits non-zero from, reading nothing back and replacing the core", async () => {
     const worker = createFfmpegWorker(1);
     await worker.ensureInput("in.mp4", INPUT);
     core.exitCode = 1;
     await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow(/^ffmpeg exited with code 1$/);
     expect(core.reads).toBe(0);
     expect(core.files.has("out.mp4")).toBe(false);
-    // ffmpeg exiting is not the core crashing, so the core and what it holds are kept.
-    expect(core.terminated).toBe(0);
-    expect(worker.has("in.mp4")).toBe(true);
+    expect(core.terminated).toBe(1);
+    expect(worker.has("in.mp4")).toBe(false);
     core.exitCode = 0;
+    await worker.ensureInput("in.mp4", INPUT);
     const { data } = await worker.run(ARGS, "out.mp4");
     expect(Array.from(data)).toEqual([1, 2, 3]);
     expect(core.reads).toBe(1);
-    expect(core.built).toBe(1);
+    expect(core.built).toBe(2);
+    expect(core.writes).toEqual(["in.mp4", "in.mp4"]);
   });
 
   // Blob wants a plain ArrayBuffer-backed view; a view sharing the core's buffer would drag the rest of it along.
@@ -509,6 +547,167 @@ describe("a pooled core", () => {
     core.loadError = null;
     await worker.load();
     expect(core.built).toBe(2);
+  });
+});
+
+// Measured in @ffmpeg/core 0.12.10: FFmpeg's own state outlives a run in the core, so after a run whose
+// decodes failed (an AV1 file, which the core cannot decode), a cut and an encode of an H.264 file on
+// the same core wrote all of their output and still exited 69, and kept doing so after the next file
+// was loaded, until the page was reloaded.
+describe("a core that has failed a run", () => {
+  const INPUT = new Uint8Array([1, 2, 3, 4]);
+
+  beforeEach(() => {
+    resetCore();
+    core.leaky = true;
+  });
+
+  it("is replaced, so the runs after it are not failed by what it left behind", async () => {
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    core.exitCode = 1;
+    await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow("ffmpeg exited with code 1");
+
+    core.exitCode = 0;
+    await worker.ensureInput("in.mp4", INPUT);
+    await worker.runToFile(ARGS, "cut.mp4");
+    const { data } = await worker.run(ARGS, "out.mp4");
+
+    expect(Array.from(data)).toEqual([1, 2, 3]);
+    expect(core.closed).toEqual([0]);
+    expect(core.built).toBe(2);
+  });
+
+  it("leaves the cores it does not run on as they are", async () => {
+    const failing = createFfmpegWorker(1);
+    const other = createFfmpegWorker(2);
+    await failing.ensureInput("in.mp4", INPUT);
+    await other.ensureInput("in.mp4", INPUT);
+    core.exitCode = 1;
+    await expect(failing.run(ARGS, "out.mp4")).rejects.toThrow("ffmpeg exited with code 1");
+    // Only the core that failed is closed, and the other still counts its input as written.
+    expect(core.closed).toEqual([0]);
+    expect(other.has("in.mp4")).toBe(true);
+  });
+});
+
+describe("what a run ffmpeg exits non-zero from fails with", () => {
+  const INPUT = new Uint8Array([1, 2, 3, 4]);
+
+  beforeEach(() => {
+    resetCore();
+  });
+
+  /** The message `run` fails with on a fresh core, given what its exec logs and exits with. */
+  async function failureOf(log: readonly string[], code: number): Promise<string> {
+    core.execLog = log;
+    core.exitCode = code;
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    return worker.run(ARGS, "out.mp4").then(
+      () => "resolved",
+      (err: Error) => err.message,
+    );
+  }
+
+  it("gives ffmpeg's own reason: the first line it logged naming a failure", async () => {
+    expect(await failureOf(AV1_ENCODE_LOG, 1)).toBe(`ffmpeg exited with code 1: ${AV1_EXIT_REASON}`);
+  });
+
+  it("gives the reason a refused cut logged", async () => {
+    core.execLog = UNKNOWN_CODEC_CUT_LOG;
+    core.exitCode = 1;
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    await expect(worker.runToFile(ARGS, "cut.mp4")).rejects.toThrow(
+      new Error(
+        "ffmpeg exited with code 1: Could not find codec parameters for stream 0 " +
+          "(Video: none (vvc1 / 0x31637676), none(progressive), 320x240, 207 kb/s): unknown codec",
+      ),
+    );
+  });
+
+  // The 69 a core's leftover decode errors gave a run that went fine itself, with no line naming it.
+  it("says what an exit of 69 means when ffmpeg logged no reason", async () => {
+    expect(await failureOf(LEFTOVER_ERRORS_CUT_LOG, 69)).toBe(
+      "ffmpeg exited with code 69: more than two thirds of the frames it decoded had errors",
+    );
+  });
+
+  it("says only the code when ffmpeg logged nothing to give", async () => {
+    expect(await failureOf([], 1)).toBe("ffmpeg exited with code 1");
+  });
+
+  // A line naming a failure is no reason for a run it was not logged during: one that came before it,
+  // on the same core, which went through, or a line logged between runs.
+  it("reads the lines of the run that failed and no others", async () => {
+    const worker = createFfmpegWorker(1);
+    await worker.ensureInput("in.mp4", INPUT);
+    core.execLog = ["[h264 @ 0x1] error while decoding MB 3 4, bytestream -5"];
+    await worker.runToFile(ARGS, "cut.mp4");
+    core.onLog!({ message: "Error: logged between runs" });
+    core.execLog = [];
+    core.exitCode = 1;
+    await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow(new Error("ffmpeg exited with code 1"));
+  });
+
+  it("still logs every line of the run that failed", async () => {
+    const worker = createFfmpegWorker(1);
+    const log = vi.fn<(line: string) => void>();
+    worker.setHandlers(log, null);
+    core.execLog = AV1_ENCODE_LOG;
+    core.exitCode = 1;
+    await expect(worker.run(ARGS, "out.mp4")).rejects.toThrow("ffmpeg exited with code 1");
+    // All but the core's exit noise (see "keeps the core's exit noise out of the log").
+    expect(log.mock.calls.map(([line]) => line)).toEqual(AV1_ENCODE_LOG.slice(0, -1));
+  });
+});
+
+describe("exitReasonOf", () => {
+  it.each([
+    // The decoder's prefix and the full stop go.
+    ["[av1 @ 0xdeee10] Your platform doesn't suppport hardware accelerated AV1 decoding.", AV1_EXIT_REASON], // codespell:ignore suppport
+    [
+      "Error while decoding stream #0:0: Function not implemented",
+      "Error while decoding stream #0:0: Function not implemented",
+    ],
+    // A repeated line arrives with ffmpeg's tally of the repeats run on after it.
+    [
+      "Error while decoding stream #0:0: Invalid data found when processing input    Last message repeated 2 times",
+      "Error while decoding stream #0:0: Invalid data found when processing input",
+    ],
+    ["Something could not be done...", "Something could not be done"],
+    [
+      "  [mp4 @ 0xe02420] Could not find tag for codec none in stream #0  ",
+      "Could not find tag for codec none in stream #0",
+    ],
+  ])("takes %j as the reason %j", (line, reason) => {
+    expect(exitReasonOf(line)).toBe(reason);
+  });
+
+  it.each([
+    // What every failed run ends with, and what every run ends with: neither says why.
+    "Conversion failed!",
+    "Aborted()",
+    "    Last message repeated 1 times    Last message repeated 2 times",
+    "",
+    "Stream mapping:",
+    "frame=   62 fps=0.0 q=-1.0 Lsize=     100kB time=00:00:01.52 bitrate= 536.9kbits/s speed= 533x",
+    "  configuration: --target-os=none --arch=x86_32 --enable-cross-compile --disable-asm",
+  ])("finds no reason in %j", (line) => {
+    expect(exitReasonOf(line)).toBeNull();
+  });
+});
+
+describe("describeFfmpegExit", () => {
+  it.each([
+    [1, "Could not open the file", "ffmpeg exited with code 1: Could not open the file"],
+    [69, "Error while decoding stream #0:0", "ffmpeg exited with code 69: Error while decoding stream #0:0"],
+    [69, null, "ffmpeg exited with code 69: more than two thirds of the frames it decoded had errors"],
+    [1, null, "ffmpeg exited with code 1"],
+    [-1, null, "ffmpeg exited with code -1"],
+  ])("puts exit %i with reason %j as %j", (code, reason, message) => {
+    expect(describeFfmpegExit(code, reason)).toBe(message);
   });
 });
 

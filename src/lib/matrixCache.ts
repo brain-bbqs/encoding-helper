@@ -25,12 +25,15 @@
 // to stay under five megabytes throws away exactly the runs the cache exists to keep.
 
 import type { ChunkedSource } from "./chunkedSource";
+import { windowsFitFile } from "./sizeEstimate";
 import type { SampleWindow } from "./types";
 
 /** What one finished square is worth remembering: everything its table cell is drawn from. */
 interface CachedMeasurement {
   bytes: number;
-  /** The output's measured playback length, which the projection is taken over. */
+  /** The seconds the square was measured over, which the projection is taken over: its stretches'
+   * own, or, for an entry an earlier build wrote, the length its encode's file came to (see
+   * compareTab's matrixCellWindows). */
   segmentSeconds: number | null;
   elapsedMs: number | null;
 }
@@ -107,8 +110,9 @@ export interface MatrixCache {
   readMeasurements(keys: string[]): Promise<Map<string, CachedMeasurement>>;
   /** Records what a square measured. Fire-and-forget: `flush` waits for the writes to land. */
   writeMeasurement(key: string, measurement: CachedMeasurement): void;
-  /** The stretches an earlier run of this file at these fields used, or null if there was none. */
-  recallWindows(checksum: string, seconds: number, count: number): Promise<SampleWindow[] | null>;
+  /** The stretches an earlier run of this file at these fields used, or null if there was none or
+   * they no longer fit the file, which reads `totalSeconds` long now (see windowsFitFile). */
+  recallWindows(checksum: string, seconds: number, count: number, totalSeconds: number): Promise<SampleWindow[] | null>;
   /** Records where a run took its stretches from. Fire-and-forget, as above. */
   rememberWindows(checksum: string, seconds: number, count: number, windows: SampleWindow[]): void;
   /** Settles every write issued so far. */
@@ -270,7 +274,7 @@ export function openMatrixCache(options: MatrixCacheOptions = {}): MatrixCache {
       });
     },
 
-    async recallWindows(checksum, seconds, count) {
+    async recallWindows(checksum, seconds, count, totalSeconds) {
       try {
         const db = await openDb();
         const key = windowsKey(checksum, seconds, count);
@@ -284,8 +288,13 @@ export function openMatrixCache(options: MatrixCacheOptions = {}): MatrixCache {
           (pair): pair is [number, number] => Array.isArray(pair) && pair.length === 2 && pair.every(Number.isFinite),
         );
         if (!stretches.length || stretches.length !== record.w.length) return null;
+        const windows = stretches.map(([startSeconds, length]) => ({ startSeconds, seconds: length }));
+        // Nor where the file reads another length than it did when they were drawn: a stretch past
+        // its end, or fewer or shorter stretches than it now has room for, measure something other
+        // than what is asked. A fresh draw is remembered over them.
+        if (!windowsFitFile(windows, totalSeconds, seconds, count)) return null;
         await touch(db, WINDOWS, [record]);
-        return stretches.map(([startSeconds, length]) => ({ startSeconds, seconds: length }));
+        return windows;
       } catch {
         return null;
       }

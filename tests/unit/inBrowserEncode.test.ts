@@ -3,7 +3,7 @@
 // wherever the reader chose to save it.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetCliDefaults } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy } from "../../src/lib/encoderRun";
 import { cli, resetState, state } from "../../src/lib/state";
 import type { VideoInfo } from "../../src/lib/types";
@@ -85,6 +85,31 @@ beforeEach(() => {
 afterEach(() => vi.restoreAllMocks());
 
 describe("inBrowserEncodeSection", () => {
+  // The in-browser core cannot decode AV1. The refusal comes before the save picker is asked for,
+  // since a file picked to save into would only be left empty.
+  it("refuses an AV1 file before the save picker opens, and says so from the start", async () => {
+    state.tracks = [AV1_TRACK];
+    const { button, note, bar } = section();
+    expect(note.textContent).toBe(AV1_REFUSAL);
+    note.textContent = "";
+
+    button.click();
+    await flush();
+
+    expect(note.textContent).toBe(AV1_REFUSAL);
+    expect(pickSaveTarget).not.toHaveBeenCalled();
+    expect(ensureFfmpegLoaded).not.toHaveBeenCalled();
+    expect(runFfmpegEncode).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+    expect(button.disabled).toBe(false);
+    expect(bar.style.display).not.toBe("block");
+  });
+
+  it("leaves the note empty for a file the core can decode", () => {
+    state.tracks = [VIDEO_TRACK];
+    expect(section().note.textContent).toBe("");
+  });
+
   it("names itself for what actually happens to this file", () => {
     expect(section().el.textContent).toContain("Reencode the Entire File Here");
     document.body.innerHTML = "";
@@ -107,6 +132,9 @@ describe("inBrowserEncodeSection", () => {
     expect(args[args.indexOf("-crf") + 1]).toBe("28");
     // Echoed into the log, so what ran is visible beside its output.
     expect(log.textContent).toContain("$ ffmpeg " + args.join(" "));
+    // The whole file keeps its own timestamps: moving its video to zero would shift it against the
+    // copied audio.
+    expect(args.join(" ")).not.toContain("STARTPTS");
   });
 
   it("reads the loaded file rather than re-fetching it when there is one", async () => {

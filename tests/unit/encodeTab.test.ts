@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cutInputs } from "../fixtures/runInputs";
-import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { encoderBusy, RunStopped } from "../../src/lib/encoderRun";
 import type { FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
 import { cli, sampledEncode, state } from "../../src/lib/state";
-import type { SampleWindow } from "../../src/lib/types";
+import { describeCodec } from "../../src/lib/codecKb";
+import type { SampleWindow, TrackInfo } from "../../src/lib/types";
 import type { loadEncodedIntoAB } from "../../src/ui/abPanel";
 import type { encodeWindows, prepareRun } from "../../src/ui/segmentRun";
 import { deferred, flush, type Deferred } from "./helpers/async";
@@ -38,6 +39,18 @@ vi.mock("../../src/ui/segmentRun", async (importOriginal) => ({
 const { renderCompareTab } = await import("../../src/ui/compareTab");
 const { renderEncodeTab } = await import("../../src/ui/encodeTab");
 const realRun = await vi.importActual<typeof import("../../src/ui/segmentRun")>("../../src/ui/segmentRun");
+
+/** The 16-bit PCM a MOV carries, as mediabunny describes it. */
+const PCM_TRACK: TrackInfo = {
+  kind: "audio",
+  codec: "pcm-s16",
+  codecString: "pcm-s16",
+  codecInfo: describeCodec("pcm-s16", "pcm-s16"),
+  packetRate: 8000,
+  bitrate: 128_000,
+  sampleRate: 8000,
+  channels: 1,
+};
 
 /** One loaded 20-second file, as the tabs read it from the state. */
 function loadClip(format = "MP4"): void {
@@ -275,10 +288,10 @@ describe("the command builder's fields", () => {
 
     type(panel, "cliFps", "-5");
     expect(cli.fps).toBe(1);
-    expect(command(panel)).toContain("-r 1");
+    expect(command(panel)).toContain("fps=1:round=up");
     type(panel, "cliFps", "1000");
     expect(cli.fps).toBe(240);
-    expect(command(panel)).toContain("-r 240");
+    expect(command(panel)).toContain("fps=240:round=up");
     // What was typed stays under the cursor; only what it is taken to mean is held.
     expect(panel.querySelector<HTMLInputElement>("#cliFps")!.value).toBe("1000");
   });
@@ -380,17 +393,61 @@ describe("the command builder's fields", () => {
     expect(command(panel)).not.toContain("-c:a");
   });
 
+  // A MOV's PCM cannot be copied into the MP4 every encode writes (see AppState.audioFitsMp4), so the
+  // builder encodes it to AAC instead, and says so beside the field rather than leaving "Copy" to mean
+  // something else.
+  it("encodes audio an MP4 cannot hold to AAC, and says why", () => {
+    loadClip("QuickTime");
+    state.tracks = [VIDEO_TRACK, PCM_TRACK];
+    state.audioFitsMp4 = false;
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    renderEncodeTab(panel);
+
+    const select = panel.querySelector<HTMLSelectElement>("#cliAudio")!;
+    expect([...select.options].map((o) => [o.value, o.textContent])).toEqual([
+      ["copy", "Encode to AAC"],
+      ["strip", "Strip (-an)"],
+    ]);
+    expect(select.closest(".field")!.querySelector(".field-note")!.textContent).toBe(
+      "PCM (uncompressed) audio cannot be copied into an MP4, so it is encoded to AAC instead.",
+    );
+    expect(command(panel)).toMatch(/-c:a \\\n\s+aac video-transcoded\.mp4$/);
+    pick(panel, "cliAudio", "strip");
+    expect(command(panel)).toContain("-an");
+  });
+
+  it("says the audio cannot be copied without naming a codec it has no name for", () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK, { ...PCM_TRACK, codec: "unknown", codecInfo: null }];
+    state.audioFitsMp4 = false;
+    const panel = document.createElement("div");
+    renderEncodeTab(panel);
+    expect(panel.querySelector(".field-note")!.textContent).toBe(
+      "This file's audio cannot be copied into an MP4, so it is encoded to AAC instead.",
+    );
+  });
+
+  it("copies audio an MP4 holds, with nothing to say about it", () => {
+    const panel = renderTab();
+    expect(panel.querySelector<HTMLSelectElement>("#cliAudio")!.options[0].textContent).toBe("Copy");
+    expect(panel.querySelector(".field-note")).toBeNull();
+  });
+
   it("overrides the frame rate while the field holds one", () => {
     const panel = renderTab();
     type(panel, "cliFps", "15");
     expect(cli.fps).toBe(15);
-    expect(command(panel)).toContain("-r 15");
+    expect(command(panel)).toContain("fps=15:round=up");
+    expect(command(panel)).not.toContain("-r ");
+    // The command a user copies runs on their whole file, whose video starts where it starts.
+    expect(command(panel)).not.toContain("STARTPTS");
     // The GOP follows the rate the output will have, not the source's.
     expect(command(panel)).toContain("-g 15");
 
     type(panel, "cliFps", "");
     expect(cli.fps).toBeNull();
-    expect(command(panel)).not.toContain("-r ");
+    expect(command(panel)).not.toContain("fps=");
     expect(command(panel)).toContain("-g 30");
   });
 });
@@ -638,6 +695,32 @@ describe("running the command on a sample", () => {
     await vi.waitFor(() => expect(run.loadEncodedIntoAB).toHaveBeenCalledTimes(2));
     expect(run.prepareRun).toHaveBeenCalledTimes(2);
     expect(ui.note.textContent).toBe("");
+  });
+
+  // The in-browser core cannot decode AV1, so the run is refused before a core is loaded, and the
+  // note says so from the moment the tab is drawn.
+  it("refuses an AV1 file before anything is loaded, and says so from the start", async () => {
+    loadClip();
+    state.tracks = [AV1_TRACK];
+    const panel = document.createElement("div");
+    document.body.append(panel);
+    renderEncodeTab(panel);
+    const ui = sampleRun(panel);
+    expect(ui.note.textContent).toBe(AV1_REFUSAL);
+    ui.note.textContent = "";
+
+    ui.runButton.click();
+    await flush();
+
+    expect(ui.note.textContent).toBe(AV1_REFUSAL);
+    expect(run.worker.load).not.toHaveBeenCalled();
+    expect(run.prepareRun).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+    expect(ui.runButton.disabled).toBe(false);
+  });
+
+  it("leaves the note empty for a file the core can decode", () => {
+    expect(sampleRun(renderTab()).note.textContent).toBe("");
   });
 
   // Without a length there is no track to pick a stretch on, so there is nothing to encode.

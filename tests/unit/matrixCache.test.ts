@@ -82,6 +82,9 @@ const WINDOWS: SampleWindow[] = [
   { startSeconds: 12.5, seconds: 5 },
 ];
 
+/** How long the file the stretches above were drawn from reads. */
+const FILE_SECONDS = 25;
+
 const ARGS = ["-y", "-i", "in.mp4", "-crf", "25", "-preset", "veryfast", "out.mp4"];
 
 beforeEach(() => {
@@ -314,23 +317,54 @@ describe("remembering where a run sampled", () => {
     const cache = open();
     cache.rememberWindows(checksum, 5, 2, WINDOWS);
     await cache.flush();
-    expect(await cache.recallWindows(checksum, 5, 2)).toEqual(WINDOWS);
+    expect(await cache.recallWindows(checksum, 5, 2, FILE_SECONDS)).toEqual(WINDOWS);
   });
 
   it("has nothing for another file, or for fields that have moved", async () => {
     const cache = open();
     cache.rememberWindows(checksum, 5, 2, WINDOWS);
     await cache.flush();
-    expect(await cache.recallWindows("sother", 5, 2)).toBe(null);
-    expect(await cache.recallWindows(checksum, 3, 2)).toBe(null);
-    expect(await cache.recallWindows(checksum, 5, 3)).toBe(null);
+    expect(await cache.recallWindows("sother", 5, 2, FILE_SECONDS)).toBe(null);
+    expect(await cache.recallWindows(checksum, 3, 2, FILE_SECONDS)).toBe(null);
+    expect(await cache.recallWindows(checksum, 5, 3, FILE_SECONDS)).toBe(null);
   });
 
   it("still has them after the page is loaded again", async () => {
     const before = open();
     before.rememberWindows(checksum, 5, 2, WINDOWS);
     await before.flush();
-    expect(await open().recallWindows(checksum, 5, 2)).toEqual(WINDOWS);
+    expect(await open().recallWindows(checksum, 5, 2, FILE_SECONDS)).toEqual(WINDOWS);
+  });
+
+  // A file can read longer than it did when its stretches were drawn: mediabunny before 1.66 read
+  // only the first fragment of an MP4 that keeps it in the moov (ffmpeg's `-movflags frag_keyframe`),
+  // a 30 s file as 3 s, where three two-second stretches cannot fit and one is drawn instead. Taken
+  // up again, that one stretch would pin every sweep of the file to its first seconds.
+  it("has nothing for a file that now has room for more stretches than were drawn", async () => {
+    const cache = open();
+    const collapsed = [{ startSeconds: 1 / 15, seconds: 2 }];
+    cache.rememberWindows(checksum, 2, 3, collapsed);
+    await cache.flush();
+    expect(await cache.recallWindows(checksum, 2, 3, 3 + 1 / 15)).toEqual(collapsed);
+    expect(await cache.recallWindows(checksum, 2, 3, 30 + 1 / 15)).toBe(null);
+  });
+
+  // The same file read at 1 s had room for one stretch of 1 s, which is not the 2 s now asked for.
+  it("has nothing for a file that now has room for longer stretches than were drawn", async () => {
+    const cache = open();
+    const clipped = [{ startSeconds: 0, seconds: 1.02 }];
+    cache.rememberWindows(checksum, 2, 1, clipped);
+    await cache.flush();
+    expect(await cache.recallWindows(checksum, 2, 1, 1.02)).toEqual(clipped);
+    expect(await cache.recallWindows(checksum, 2, 1, 30 + 1 / 15)).toBe(null);
+  });
+
+  it("has nothing for stretches that run past the end of the file as it reads now", async () => {
+    const cache = open();
+    cache.rememberWindows(checksum, 5, 2, WINDOWS);
+    await cache.flush();
+    expect(await cache.recallWindows(checksum, 5, 2, 17.5)).toEqual(WINDOWS);
+    expect(await cache.recallWindows(checksum, 5, 2, 17.4)).toBe(null);
   });
 
   // A run with no stretches has nothing worth a record: remembering it would hand a later run an
@@ -339,7 +373,7 @@ describe("remembering where a run sampled", () => {
     const cache = open();
     cache.rememberWindows(checksum, 5, 0, []);
     await cache.flush();
-    expect(await cache.recallWindows(checksum, 5, 0)).toBe(null);
+    expect(await cache.recallWindows(checksum, 5, 0, FILE_SECONDS)).toBe(null);
     expect(await storedKeys("windows")).toEqual([]);
   });
 });
@@ -385,10 +419,10 @@ describe("a store that cannot be trusted", () => {
     await seed("windows", { key: "sabc:5.000x0", w: [], lastUsed: 1 });
     await seed("windows", { key: "sabc:5.000x1", w: "0+5", lastUsed: 1 });
     const cache = open();
-    expect(await cache.recallWindows("sgood", 5, 2)).toEqual(WINDOWS);
-    expect(await cache.recallWindows("sabc", 5, 2)).toBe(null);
-    expect(await cache.recallWindows("sabc", 5, 0)).toBe(null);
-    expect(await cache.recallWindows("sabc", 5, 1)).toBe(null);
+    expect(await cache.recallWindows("sgood", 5, 2, FILE_SECONDS)).toEqual(WINDOWS);
+    expect(await cache.recallWindows("sabc", 5, 2, FILE_SECONDS)).toBe(null);
+    expect(await cache.recallWindows("sabc", 5, 0, FILE_SECONDS)).toBe(null);
+    expect(await cache.recallWindows("sabc", 5, 1, FILE_SECONDS)).toBe(null);
   });
 
   // A database left at a later version by a newer build of the app cannot be opened at this one:
@@ -399,7 +433,7 @@ describe("a store that cannot be trusted", () => {
     cache.writeMeasurement("k", measurement(4096));
     await expect(cache.flush()).resolves.toBeUndefined();
     expect(await readOne(cache, "k")).toBe(null);
-    expect(await cache.recallWindows("sabc", 5, 2)).toBe(null);
+    expect(await cache.recallWindows("sabc", 5, 2, FILE_SECONDS)).toBe(null);
   });
 
   // A refusal is not remembered: once the newer build's database is gone, the same cache opens the
@@ -444,7 +478,7 @@ describe("a store that cannot be trusted", () => {
     abortTransactions("readwrite");
     expect(await readOne(cache, "k")).toEqual(measurement(4096));
     // The stretches are handed back only once they are touched, so a failed touch loses them.
-    expect(await cache.recallWindows("sabc", 5, 2)).toBe(null);
+    expect(await cache.recallWindows("sabc", 5, 2, FILE_SECONDS)).toBe(null);
   });
 
   // A private window that refuses IndexedDB, or storage turned off: the sweep runs, it just has
@@ -459,7 +493,7 @@ describe("a store that cannot be trusted", () => {
       cache.rememberWindows("sabc", 5, 2, WINDOWS);
       await expect(cache.flush()).resolves.toBeUndefined();
       expect(await readOne(cache, "k")).toBe(null);
-      expect(await cache.recallWindows("sabc", 5, 2)).toBe(null);
+      expect(await cache.recallWindows("sabc", 5, 2, FILE_SECONDS)).toBe(null);
       await expect(cache.clear()).resolves.toBeUndefined();
     } finally {
       withoutIdb.indexedDB = real;

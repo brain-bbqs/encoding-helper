@@ -57,6 +57,11 @@ export interface MediabunnyMetadata {
 /** One sample (frame) in decode order, as read out of mp4box's sample table. */
 export interface SampleInfo {
   size: number;
+  /**
+   * When the frame is shown, in seconds: its composition time moved by the track's edit list, so it
+   * is on the clock mediabunny and ffmpeg play the file by, rather than mp4box's raw time, which runs
+   * two frames late on x264's B-frames. Frames an edit list skips come out before zero.
+   */
   ctsSec: number;
   is_sync: boolean;
 }
@@ -75,7 +80,57 @@ export interface SampleAnalysis {
   samples: SampleInfo[];
   gopLengths: number[];
   hasBFrames: boolean;
+  /** The keyframes' times (see SampleInfo.ctsSec) in presentation order, any before zero included. */
   keyframeTimestampsSec: number[];
+  /**
+   * The times ffmpeg's seek finds those same keyframes by, in the same order: their decode times,
+   * which on B-frame files without an edit list come a couple of frames before they are shown, and
+   * which a seek has to be past to start on the keyframe (see buildCutArgs). On a file cut with its
+   * edit list ignored (see rawShiftSec), their decode times on the file's raw clock, each held back by
+   * the decode lag (see decodeLagSec), less that shift.
+   */
+  keyframeSeekTimesSec: number[];
+  /**
+   * How much later than it is shown a frame of the file can be decoded, in seconds: its largest
+   * negative composition offset, and 0 for a file with none. Offsets that are never negative, as
+   * x264's B-frames have them, decode every frame no later than it is shown; a fragmented file written
+   * with negative offsets decodes some of them after. ffmpeg's -t on a stream copy ends at a decode
+   * time, so a cut that has to hold every frame shown before an instant runs this much past it (see
+   * buildCutArgs).
+   */
+  decodeLagSec: number;
+  /**
+   * When the earliest frame shown from a fragment whose bytes are not where its moof says is shown,
+   * or null when every fragment's are: no reader decodes the file from there on (see
+   * extractSampleAnalysis).
+   */
+  unreadableFromSec: number | null;
+  /**
+   * The times (see SampleInfo.ctsSec) of the frames ffmpeg's decoder hands over reading the file with
+   * its edit list ignored, in the order they are shown: every frame, those an edit list puts before
+   * zero included, from the first one it can start on (see framesDecodedFrom). A stretch with no
+   * keyframe to cut it out at starts on one of these and is trimmed out of the whole video by its
+   * place among them (see buildTrimArgs). Empty where two frames share a time, which leaves no place.
+   * Counted from the file's first frame where stretches are cut instead, which never use them.
+   */
+  frameTimesSec: number[];
+  /**
+   * Null for a file whose edit list ffmpeg reads as mediabunny does, or that has none. For one it
+   * reads otherwise (several edits, an edit at another rate, of no length or ending before the last
+   * frame, see ffmpegReadsEditListAlike), how many seconds ahead of its time here every frame is on
+   * the file's raw clock, the one ffmpeg reads it by with the list ignored: stretches have their video
+   * cut out of it on that clock (see buildCutArgs).
+   */
+  rawShiftSec: number | null;
+}
+
+/**
+ * Where ffmpeg's decoder starts handing frames over: the frame's place in decode order, and whether
+ * it leaves out the frames decoded after it but shown before it (see decodeStartOf).
+ */
+export interface DecodeStart {
+  index: number;
+  open: boolean;
 }
 
 /** A flattened, serializable node in the MP4 box/atom tree. */
@@ -126,11 +181,15 @@ export interface CliState {
   customScale: number;
 }
 
-/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding). */
+/** Basic video info needed to fill in CLI defaults (fps for GOP math, dimensions for padding), and
+ * whether the audio a copy keeps fits the MP4 every encode writes. */
 export interface VideoInfo {
   fps: number | null;
   width: number;
   height: number;
+  /** False where it does not (see AppState.audioFitsMp4), which has the audio encoded to AAC rather
+   * than copied; left out, it fits. */
+  audioFitsMp4?: boolean;
 }
 
 /** The two axes every matrix sweep covers: a quality level and an x264 preset. */
@@ -164,7 +223,9 @@ export interface MatrixCell {
   status: "pending" | "running" | "done" | "failed" | "skipped";
   /** Bytes ffmpeg produced for every sampled stretch, kept after the outputs have been dropped. */
   bytes: number | null;
-  /** The output's measured playback length, which the projection is taken over. */
+  /** The seconds the square was measured over, which the projection is taken over: its stretches'
+   * own, added up. A square an earlier build remembered has the length its encode's file came to
+   * instead, which ran past them (see matrixCellWindows). */
   segmentSeconds: number | null;
   elapsedMs: number | null;
   /** The encoded stretches, one per sampled window, held so the cell can be shown in the A/B window
@@ -194,8 +255,26 @@ export interface AbSegment {
   window: SampleWindow;
   /** The encoded copy, whose own timeline starts at zero however far into the source it came from. */
   sink: CanvasSink;
-  /** That copy's measured length, which is the stretch of it there is anything to draw over. */
-  seconds: number;
+  /**
+   * How long that copy's video track runs, which is how long the stretch is on the reel: the scrub
+   * bar and its bands, the readouts beside it, playback and both panes' reads all measure the stretch
+   * by it. Not the copy's duration, which is its longest track's: the audio copied alongside by
+   * default can run up to an AAC frame (about 21ms) past the last video frame, and the panes have
+   * nothing to show for that. The size figures go by the run's own `windows` (see
+   * SampledEncodeState), which are what the run measured.
+   */
+  videoSeconds: number;
+  /**
+   * How long each of that copy's frames lasts, which playback steps by and every draw finds a
+   * frame's start by: one over the rate counted off the copy's own packets, since that is the rate
+   * its frames start at. The source's rate need not be: ffmpeg writes an mp4 at a constant rate, the
+   * source's nominal one, whatever gaps the source's frames have, so a 30 fps recording that dropped
+   * every third frame averages 20 a second and still comes out at 30. Nor, exactly, need the rate a
+   * run asked for: one given in many decimals is written as the nearest fraction ffmpeg can make of
+   * it, and a step a hair short of the frames finds each a hair before its start, which is the frame
+   * before. Where the packets will not count, the run's rate is the next best guess, then the source's.
+   */
+  frameSeconds: number;
 }
 
 /** Mutable state of the Compare Quality sweep: what the next one will cover, and what the last one found. */
@@ -240,7 +319,8 @@ export interface SampledEncodeState {
   /** How many stretches of `duration` the sweep asks the sampler for, which places each at random and
    * fits fewer into a file too short for them all (see pickSampleWindows). */
   segments: number;
-  /** The stretches the loaded comparison actually covered, with their measured lengths. */
+  /** The stretches the loaded comparison covered, at the seconds it was measured over (see
+   * matrixCellWindows). */
   windows: SampleWindow[];
   /** The stretches a run asks the encoder for: the sampler's picks, snapped to keyframes. Kept
    * across runs so two settings are compared over the same seconds (and the cut snippets are still
@@ -279,6 +359,13 @@ export interface AppState {
   file: File | null;
   input: Input | null;
   videoTrack: InputVideoTrack | null;
+  /**
+   * Why this browser cannot show the loaded video's own frames, as a clause to finish a sentence with
+   * ("this browser cannot decode H.265 / HEVC"), or null when it can. Asked once as the file loads,
+   * so the A/B window's original pane, the sample picker's preview and the seeking test each say so
+   * rather than finding out frame by frame.
+   */
+  originalUndecodable: string | null;
   format: string | null;
   mimeType: string | null;
   duration: number | null;
@@ -292,6 +379,41 @@ export interface AppState {
   gopLengths: number[];
   hasBFrames: boolean;
   keyframeTimestampsSec: number[];
+  keyframeSeekTimesSec: number[];
+  decodeLagSec: number;
+  /** Where the file stops being readable, which `duration` is cut short at (see SampleAnalysis). */
+  unreadableFromSec: number | null;
+  /**
+   * How long mediabunny reads the file as running, frames past `unreadableFromSec` and all, where
+   * `duration` was cut short of it there; null where it was not. Figures about every frame and byte in
+   * the file, such as its bitrates, are taken over this.
+   */
+  wholeDuration: number | null;
+  /** See SampleAnalysis.frameTimesSec. */
+  frameTimesSec: number[];
+  /** See SampleAnalysis.rawShiftSec. */
+  rawShiftSec: number | null;
+  /** The id of the video track the tabs read (see chooseVideoTrack), which a trim maps (see
+   * buildTrimArgs). */
+  videoTrackId: number | null;
+  /** The id of the audio track ffmpeg copies when it picks one itself, or null for a file with no
+   * audio (see defaultAudioTrackId). */
+  audioTrackId: number | null;
+  /**
+   * Whether the MP4 every encode writes holds that audio as it is (see mp4HoldsAudio), true for a file
+   * with none. Where it does not (a MOV's PCM or G.711), every encode turns it into AAC rather than
+   * copying it, which ffmpeg refuses to write.
+   */
+  audioFitsMp4: boolean;
+  /**
+   * The container a stretch is copied out of the source into ahead of its encodes (see segmentRun's
+   * cutSnippets): an MP4 where the video and the audio both fit one, and a MOV where either may not
+   * (see cutContainerFor). ffmpeg's MP4 muxer refuses ProRes, DNxHR, PCM, G.711 and more, all of which
+   * its MOV muxer takes, and its MOV muxer refuses the Opus and Vorbis an MP4 holds. FLAC goes into
+   * neither (the MOV muxer refuses it, and FFmpeg 5.1 writes it into an MP4 only as an experimental
+   * feature), so such a file's cuts fail.
+   */
+  cutContainer: "mp4" | "mov";
   seekResults: SeekResult[] | null;
   reencodeResult: ReencodeResult | null;
 }

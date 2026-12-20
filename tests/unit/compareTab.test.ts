@@ -1,16 +1,20 @@
 import { mountHtml, readIndexHtml } from "@brain-bbqs/test-utils/vitest";
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
+import { AV1_ENCODE_LOG, AV1_EXIT_REASON } from "../fixtures/ffmpegLogs";
+import { frameTimes } from "../fixtures/samples";
+import { AV1_REFUSAL, AV1_TRACK, resetCliDefaults, VIDEO_TRACK } from "../fixtures/state";
 import { ChunkedSource } from "../../src/lib/chunkedSource";
+import { buildCutArgs, buildFfmpegArgs, buildTrimArgs } from "../../src/lib/cliCommand";
 import { encoderBusy } from "../../src/lib/encoderRun";
 import { ffmpegPool, MAX_POOL_WORKERS } from "../../src/lib/ffmpegPool";
-import { matrixCache } from "../../src/lib/matrixCache";
+import { matrixCache, measurementKey, videoChecksum } from "../../src/lib/matrixCache";
 import {
   buildMatrixCombos,
   DEFAULT_MATRIX_PRESETS,
   describeSettings,
   makeMatrixCells,
+  matrixCliState,
   MATRIX_PRESETS,
   MATRIX_QUALITIES,
   MATRIX_RETAINED_BYTES,
@@ -18,7 +22,8 @@ import {
   MATRIX_SCALES,
   retainedBytes,
 } from "../../src/lib/qualityMatrix";
-import { cli, resetState, sampledEncode, state } from "../../src/lib/state";
+import { describeSavings, estimateForWindows } from "../../src/lib/sizeEstimate";
+import { cli, currentVideoInfo, resetState, sampledEncode, state } from "../../src/lib/state";
 import type { EncodeSettings, MatrixCell, SampleWindow, X264Preset } from "../../src/lib/types";
 import { finishFill, logLine, resetProgressFill } from "../../src/ui/formControls";
 import { deferred, flush } from "./helpers/async";
@@ -35,15 +40,16 @@ const core = vi.hoisted(() => ({
   load: null as FakeCoreControl["load"],
   writeFile: null as FakeCoreControl["writeFile"],
   deleteFile: null as FakeCoreControl["deleteFile"],
+  leaky: false,
 }));
 
-/** The stubbed decoder's answer for an encode's length. */
+/** The stubbed decoder's answer for an encode's length, which no square is taken at: each is
+ * measured over the stretches it was asked for (see segmentRun's encodeWindows). */
 const ENCODED_SECONDS = vi.hoisted(() => 1.9);
 
-/** What the page waits on outside the cores, held while set: measuring an encode's length, and
- * parsing a file being loaded. Neither can be interrupted, so a run stopped meanwhile waits them out. */
+/** What the page waits on outside the cores, held while set: parsing a file being loaded. It cannot
+ * be interrupted, so a run stopped meanwhile waits it out. */
 const slow = vi.hoisted(() => ({
-  measure: null as (() => Promise<void>) | null,
   parse: null as (() => Promise<void>) | null,
 }));
 
@@ -58,11 +64,12 @@ vi.mock("@ffmpeg/ffmpeg", async () => {
   return { FFmpeg: makeFakeCore(core) };
 });
 
-// jsdom has nothing to measure an encode's length with.
+// jsdom has nothing to measure an encode's length with, so this gives every encode one of its own,
+// which a square taken at its encode's length rather than at its stretches' would show.
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
     computeDuration(): Promise<number> {
-      return slow.measure ? slow.measure().then(() => ENCODED_SECONDS) : Promise.resolve(ENCODED_SECONDS);
+      return Promise.resolve(ENCODED_SECONDS);
     }
     dispose(): void {}
   }
@@ -127,6 +134,11 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     gopLengths: [],
     hasBFrames: false,
     keyframeTimestampsSec: Array.from({ length: 10 }, (_, i) => i * 2),
+    keyframeSeekTimesSec: Array.from({ length: 10 }, (_, i) => i * 2),
+    decodeLagSec: 0,
+    unreadableFromSec: null,
+    frameTimesSec: [],
+    rawShiftSec: null,
   }),
   extractDeclaredBitrate: () => null,
 }));
@@ -151,11 +163,12 @@ const { renderEncodeTab } = await import("../../src/ui/encodeTab");
 const { initFileLoadingUi } = await import("../../src/ui/fileLoading");
 const { getElements } = await import("../../src/ui/elements");
 
-/** The tab, rendered over one loaded 20-second file. The panel goes into the document because the
- * tab reaches for its fields by class, the way the app's own panels are already in the page. */
-function renderTab(): HTMLElement {
-  state.tracks = [VIDEO_TRACK];
-  state.duration = 20;
+/** The tab, rendered over one loaded file, H.264 and 20 seconds long unless a test asks for another
+ * track or length. The panel goes into the document because the tab reaches for its fields by
+ * class, the way the app's own panels are already in the page. */
+function renderTab(track = VIDEO_TRACK, duration = 20): HTMLElement {
+  state.tracks = [track];
+  state.duration = duration;
   const panel = document.createElement("div");
   document.body.append(panel);
   renderCompareTab(panel);
@@ -384,8 +397,8 @@ beforeEach(async () => {
   core.load = null;
   core.writeFile = null;
   core.deleteFile = null;
+  core.leaky = false;
   core.sizeOf = (args) => SEGMENT_BYTES[args[args.indexOf("-preset") + 1]] ?? 3;
-  slow.measure = null;
   slow.parse = null;
   fetchFile.mockReset();
   fetchFile.mockResolvedValue(new Uint8Array(8));
@@ -1112,7 +1125,7 @@ describe("running the sweep", () => {
     const cells = sampledEncode.matrix.cells;
     expect(cells.map((c) => c.status)).toEqual(["done", "done"]);
     expect(cells.map((c) => c.bytes)).toEqual([300, 200]);
-    expect(cells.map((c) => c.segmentSeconds)).toEqual([1.9, 1.9]);
+    expect(cells.map((c) => c.segmentSeconds)).toEqual([2, 2]);
     expect(cells.every((c) => c.fromCache === false)).toBe(true);
     expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
     expect(runNote(panel).textContent).toBe("Loading the best reduction into the A/B window…");
@@ -1120,8 +1133,7 @@ describe("running the sweep", () => {
     expect(abLoads[0].settings.preset).toBe("superfast");
     expect(abLoads[0].blobs).toBe(1);
     expect(abLoads[0].totals?.bytes).toBe(200);
-    expect(abLoads[0].totals?.windows[0].startSeconds).toBe(0);
-    expect(abLoads[0].totals?.windows[0].seconds).toBeCloseTo(1.9, 10);
+    expect(abLoads[0].totals?.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
     // One cut of the stretch, then one encode per square, each reading the cut rather than the file.
     expect(cuts()).toEqual([core.execs[0]]);
     expect(encodes().map((args) => args[args.indexOf("-preset") + 1])).toEqual(["ultrafast", "superfast"]);
@@ -1147,6 +1159,61 @@ describe("running the sweep", () => {
     expect(logText(panel)).toContain("$ ffmpeg ");
   });
 
+  // A cut stretch is encoded with its video moved back to zero (see segmentRun's encodeSegment), so
+  // a ticked rate is counted from the stretch's first frame. The command under the grid is the one
+  // to run on the whole file, which starts where it starts: the same rate and lead, without the move
+  // to zero.
+  it("encodes a cut stretch from zero at a ticked rate, and shows the command without the move", async () => {
+    loadClip();
+    sweepOf(["ultrafast"]);
+    sampledEncode.matrix.fpsFractions = [0.5];
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(cuts()).toHaveLength(1);
+    expect(encodes().length).toBeGreaterThan(0);
+    for (const args of encodes()) {
+      expect(args.filter((a) => a === "-vf")).toHaveLength(1);
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+      expect(args).not.toContain("-r");
+    }
+    const command = panel.querySelector("pre.cmd")!.textContent!;
+    expect(command).toContain(
+      "-vf \\\n  settb=AVTB,setpts=PTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2 ",
+    );
+    expect(command).not.toContain("STARTPTS");
+    expect(command).not.toContain("-r ");
+    await settleRun(panel);
+  });
+
+  // Without a keyframe table each stretch is trimmed out of the whole video by its frames, and its
+  // video moved to zero, so a ticked rate is counted from the stretch's first frame.
+  it("trims a stretch out of the whole video by its frames at a ticked rate, its video moved to zero", async () => {
+    loadClip();
+    state.keyframeTimestampsSec = [];
+    state.frameTimesSec = frameTimes(600);
+    sweepOf(["ultrafast"]);
+    sampledEncode.matrix.fpsFractions = [0.5];
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(cuts()).toEqual([]);
+    expect(encodes().length).toBeGreaterThan(0);
+    for (const args of encodes()) {
+      expect(args.slice(0, 5)).toEqual(["-y", "-ignore_editlist", "1", "-i", "et_in.mp4"]);
+      expect(args[args.indexOf("-vf") + 1]).toBe(
+        "trim=start_frame=0,settb=AVTB,setpts=PTS-STARTPTS-0.004167/TB,fps=15:round=up,pad=ceil(iw/2)*2:ceil(ih/2)*2",
+      );
+    }
+    await settleRun(panel);
+  });
+
   it("encodes every square over every sampled stretch, and adds the stretches up", async () => {
     loadClip();
     // Two stretches of the 20-second file, each drawn at the start of its half.
@@ -1168,8 +1235,7 @@ describe("running the sweep", () => {
     // A square's figures are both stretches added together.
     const cells = sampledEncode.matrix.cells;
     expect(cells.map((c) => c.bytes)).toEqual([600, 400]);
-    expect(cells[0].segmentSeconds).toBeCloseTo(3.8, 10);
-    expect(cells[1].segmentSeconds).toBeCloseTo(3.8, 10);
+    expect(cells.map((c) => c.segmentSeconds)).toEqual([4, 4]);
     // And the A/B window is handed both stretches of the winner, with where each came from.
     expect(abLoads).toHaveLength(1);
     expect(abLoads[0].blobs).toBe(2);
@@ -1229,6 +1295,64 @@ describe("running the sweep", () => {
     expect(runButton(panel).textContent).toBe("Run Matrix");
   });
 
+  // Earlier builds took a file's keyframe times straight off its sample table, which on a file with
+  // an edit list run later than the times it is played at (two frames, under x264's B-frames), and
+  // remembered stretches starting there. Taken up as they were, the cut would start on the keyframe
+  // before such a start and the A/B window's original side two frames after it.
+  it("starts a stretch an earlier build remembered on the keyframe it snaps to now", async () => {
+    loadClip();
+    sweepOf(["ultrafast"]);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 1, [{ startSeconds: 2 + 1 / 15, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 2, seconds: 2 }]);
+    expect(cuts()[0].slice(0, 5)).toEqual(["-y", "-seek_timestamp", "1", "-ss", "3"]);
+  });
+
+  // mediabunny before 1.66 read an MP4 that keeps its first fragment in the moov as that fragment
+  // alone, a few seconds where three two-second stretches did not fit and one was drawn. Read in
+  // full, the file has room for all three, so they are drawn afresh rather than that one taken up.
+  it("draws the stretches afresh where an earlier build remembered fewer than the file has room for", async () => {
+    loadClip();
+    sweepOf(["ultrafast"], 3);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 3, [{ startSeconds: 0, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([
+      { startSeconds: 0, seconds: 2 },
+      { startSeconds: 6, seconds: 2 },
+      { startSeconds: 12, seconds: 2 },
+    ]);
+  });
+
+  // A file too short for the stretches asked has room for fewer, so an earlier run of it drew as many
+  // as it had room for. Checked against the file as long as it reads, those still answer the question
+  // and are taken up again, which they would not be against the length the stretches were asked for.
+  it("takes up the fewer stretches an earlier run drew from a file too short for as many as asked", async () => {
+    loadClip();
+    state.keyframeTimestampsSec = [0, 1, 2];
+    sweepOf(["ultrafast"], 3);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    matrixCache.rememberWindows(await videoChecksum(state.source!), 2, 3, [{ startSeconds: 1, seconds: 2 }]);
+    await matrixCache.flush();
+    const panel = renderTab(VIDEO_TRACK, 3);
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    // A fresh draw would have started at zero.
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 1, seconds: 2 }]);
+  });
+
   // Earlier builds, which did not check ffmpeg's exit code, measured what it left of an encode it
   // refused, often nothing, and remembered it. A square remembered at 0 B was never encoded, so it
   // is encoded now, not read back.
@@ -1277,6 +1401,224 @@ describe("running the sweep", () => {
     await matrixCache.flush();
     expect(await storedCount("measurements")).toBe(1);
   });
+
+  // A build before this one encoded a cut stretch's video where the cut left it, a frame late wherever
+  // the cut started it half a frame or more after its audio, and trimmed a stretch of a file with no
+  // keyframe table out of the whole video by time, a frame or two off; it remembered the square under
+  // that command. Both are encoded otherwise now, so that square is measured again. One remembered
+  // under the trim by frames is read back, and only where each stretch starts on the same frame: the
+  // frame it starts on is in its key. A square measured now is projected over the stretches asked
+  // for; one remembered with the length its encode's file came to is projected over that, so both
+  // sides of its ratio still cover the same seconds.
+  const FRAMES = frameTimes(600);
+  it.each([
+    { label: "cut, under the encode of a cut left where the cut put it", cut: true, remembered: "earlier" },
+    { label: "trimmed, under the trim by time", cut: false, remembered: "earlier" },
+    { label: "trimmed, under the trim by these frames", cut: false, remembered: "frames" },
+    { label: "trimmed, under the trim by other frames", cut: false, remembered: "shifted" },
+  ] as const)(
+    "reads back a square remembered under the commands its stretches are encoded with now ($label)",
+    async ({ cut, remembered }) => {
+      loadClip();
+      if (!cut) state.keyframeTimestampsSec = [];
+      state.frameTimesSec = FRAMES;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const trim = (frameTimesSec: number[]): string[] =>
+        buildTrimArgs(
+          matrixCliState(cli, combo),
+          currentVideoInfo()!,
+          window,
+          { ...state, frameTimesSec },
+          "in.mp4",
+          "out.mp4",
+        );
+      const earlier =
+        remembered === "earlier"
+          ? buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!)
+          : trim(remembered === "frames" ? FRAMES : [-1 / 30, ...FRAMES]);
+      const fromCache = remembered === "frames";
+      const bytes = fromCache ? 999 : 300;
+      const windows = [{ startSeconds: 0, seconds: fromCache ? 1.9 : 2 }];
+      const key = measurementKey(await videoChecksum(state.source!), earlier, [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 1.9, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+      expect(abLoads[0].totals?.windows).toEqual(windows);
+      expect(panel.querySelector(".matrix-summary-figure")!.textContent).toBe(
+        describeSavings(estimateForWindows(windows, bytes)!),
+      );
+    },
+  );
+
+  // A build before this one cut the same stretches with other arguments, which on some files copy
+  // other frames, and remembered the square under the command its stretches were encoded with alone.
+  // The cuts are part of what a square is remembered under now, so that square is measured again.
+  it("measures again a square remembered over stretches cut another way", async () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+    const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+      startVideoAtZero: true,
+    });
+    const key = measurementKey(await videoChecksum(state.source!), encode, [{ startSeconds: 0, seconds: 2 }]);
+    matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 1.9, elapsedMs: 5 });
+    await matrixCache.flush();
+
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
+    expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[false, 300]]);
+  });
+
+  // A build before this one ended a cut stretch's encode wherever its cut ended, which held frames
+  // shown past the stretch, and remembered the square under that command and those cuts. The encode
+  // now stops at the stretch's length, so that square is measured again.
+  it("measures again a square remembered before its encode stopped at the stretch's length", async () => {
+    loadClip();
+    state.tracks = [VIDEO_TRACK];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+    const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+      startVideoAtZero: true,
+    });
+    // The cut of the stretch from 0 to 2 s as 1.5.29 wrote it.
+    const cut = ["-y", "-seek_timestamp", "1", "-ss", "1", "-i", "in.mp4", "-t", "1", "-c", "copy"];
+    const key = measurementKey(
+      await videoChecksum(state.source!),
+      [...encode, ...cut, "-avoid_negative_ts", "make_zero", "cut.mp4"],
+      [{ startSeconds: 0, seconds: 2 }],
+    );
+    matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2.1, elapsedMs: 5 });
+    await matrixCache.flush();
+
+    const panel = renderTab();
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[false, 300]]);
+  });
+
+  // A file that decodes some frames after it shows them has its cuts run on past their stretches by
+  // that much, and a cut that did not held other frames: a square remembered over cuts without the
+  // lag is measured again, and one over the cuts this file gets is read back.
+  it.each([
+    { lag: 0, fromCache: false, bytes: 300 },
+    { lag: 0.1, fromCache: true, bytes: 999 },
+  ])(
+    "reads a square back only over cuts run on by the file's decode lag (remembered at $lag s)",
+    async ({ lag, fromCache, bytes }) => {
+      loadClip();
+      state.decodeLagSec = 0.1;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+        startVideoAtZero: true,
+        stretchSeconds: 2,
+      });
+      const cut = buildCutArgs(window, { ...state, decodeLagSec: lag }, "in.mp4", "cut.mp4");
+      const key = measurementKey(await videoChecksum(state.source!), [...encode, ...cut], [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
+
+  // A file whose edit list ffmpeg plays otherwise than mediabunny has its stretches cut with the list
+  // ignored, and a build that cut them under the list copied other frames: a square remembered over
+  // those cuts is measured again, and one over the cuts this file gets is read back. A trimmed
+  // stretch is read with the list ignored whatever it holds, so its square is read back as it was.
+  it.each([
+    { label: "cut, under the list", cut: true, shift: null, fromCache: false, bytes: 300 },
+    { label: "cut, with the list ignored", cut: true, shift: 0.0625, fromCache: true, bytes: 999 },
+    { label: "trimmed", cut: false, shift: null, fromCache: true, bytes: 999 },
+  ])(
+    "reads a square back only over the cuts a file whose list ffmpeg plays otherwise gets ($label)",
+    async ({ cut, shift, fromCache, bytes }) => {
+      loadClip();
+      if (!cut) state.keyframeTimestampsSec = [];
+      state.frameTimesSec = frameTimes(600);
+      state.rawShiftSec = 0.0625;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+        startVideoAtZero: true,
+        stretchSeconds: 2,
+      });
+      const remembered = cut
+        ? [...encode, ...buildCutArgs(window, { ...state, rawShiftSec: shift }, "in.mp4", "cut.mp4")]
+        : buildTrimArgs(matrixCliState(cli, combo), currentVideoInfo()!, window, state, "in.mp4", "out.mp4");
+      const key = measurementKey(await videoChecksum(state.source!), remembered, [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
+
+  // PCM in a MOV is cut into a MOV and encoded to AAC (see AppState.cutContainer and audioFitsMp4),
+  // so a square is remembered under those cuts and that encode: one remembered over cuts into an MP4,
+  // which ffmpeg.wasm refused to write, is measured again.
+  it.each([
+    { into: "mov", fromCache: true, bytes: 999 },
+    { into: "mp4", fromCache: false, bytes: 300 },
+  ])(
+    "reads a square of PCM in a MOV back only over its cuts into a MOV ($into)",
+    async ({ into, fromCache, bytes }) => {
+      loadClip();
+      state.cutContainer = "mov";
+      state.audioFitsMp4 = false;
+      state.tracks = [VIDEO_TRACK];
+      sweepOf(["ultrafast"]);
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      const combo = buildMatrixCombos(["high"], ["ultrafast"], [1], ["lanczos"])[0];
+      const window = { startSeconds: 0, seconds: 2 };
+      const encode = buildFfmpegArgs(matrixCliState(cli, combo), currentVideoInfo()!, undefined, undefined, {
+        startVideoAtZero: true,
+        stretchSeconds: 2,
+      });
+      expect(encode.slice(-3)).toEqual(["-c:a", "aac", "video-reencoded.mp4"]);
+      const cut = buildCutArgs(window, state, "in.mp4", `cut.${into}`);
+      const key = measurementKey(await videoChecksum(state.source!), [...encode, ...cut], [window]);
+      matrixCache.writeMeasurement(key, { bytes: 999, segmentSeconds: 2, elapsedMs: 5 });
+      await matrixCache.flush();
+
+      const panel = renderTab();
+      await pressRun(panel);
+      await settleRun(panel);
+
+      expect(sampledEncode.matrix.cells.map((c) => [c.fromCache, c.bytes])).toEqual([[fromCache, bytes]]);
+    },
+  );
 
   // A failed combination is a result, not the end of the sweep: the point of the grid is finding
   // out what this file and this browser can do.
@@ -1446,9 +1788,10 @@ describe("running the sweep", () => {
     expect(sampledEncode.matrix.windows).toEqual([]);
     expect(sampledEncode.matrix.segmentStart).toBe(0);
     expect(sampledEncode.matrix.segmentLength).toBe(2);
-    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "0", "-t", "2"]));
-    expect(abLoads[0].totals?.windows[0].startSeconds).toBe(0);
-    expect(abLoads[0].totals?.windows[0].seconds).toBeCloseTo(1.9, 10);
+    // Seeking half way to the keyframe at 2 s, which ffmpeg takes back to the one at 0 (see
+    // buildCutArgs), for the stretch's 2 s.
+    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "1", "-t", "1"]));
+    expect(abLoads[0].totals?.windows).toEqual([{ startSeconds: 0, seconds: 2 }]);
     expect(panel.querySelector(".matrix-summary-figure")!.textContent).toBe("Best reduction");
   });
 
@@ -1865,35 +2208,34 @@ describe("running the sweep", () => {
     expect(runNote(panel).textContent).toBe("Stopped: 0 of 2 encoded");
   });
 
-  // Once Stop is pressed the sweep takes nothing more from its queue, even while it still waits on a
-  // square it was measuring: a failed square clicked then is refused rather than queued for nothing.
+  // Once Stop is pressed the sweep takes nothing more from its queue, even while it still winds down
+  // from the square it was encoding: a failed square clicked then is refused rather than queued for
+  // nothing.
   it("queues no retry into a sweep that Stop has ended but that is still winding down", async () => {
     loadClip();
     sweepOf(["ultrafast", "superfast"]);
     vi.spyOn(Math, "random").mockReturnValue(0);
-    core.exec = (args) => (args.includes("ultrafast") ? Promise.reject(new Error("x264 gave up")) : Promise.resolve());
-    const measuring = deferred<void>();
-    let measures = 0;
-    slow.measure = () => {
-      measures++;
-      return measuring.promise;
-    };
+    core.exec = (args) =>
+      args.includes("ultrafast")
+        ? Promise.reject(new Error("x264 gave up"))
+        : args.includes("superfast")
+          ? new Promise<void>(() => {})
+          : Promise.resolve();
     const panel = renderTab();
     runButton(panel).click();
-    await vi.waitFor(() => expect(measures).toBe(1), WAIT);
+    await vi.waitFor(() => expect(encodes()).toHaveLength(2), WAIT);
     const cells = sampledEncode.matrix.cells;
     expect(cells[0].status).toBe("failed");
     stopButton(panel).click();
 
     square(panel, cells[0]).click();
-    await flush();
 
-    expect(logText(panel)).not.toContain("Queued a retry");
-    expect(squareSub(panel, cells[0])).toBe("retry");
     expect(runNote(panel).textContent).toBe(
       "An encode is already running on the Compare Quality tab. Wait for it to finish.",
     );
-    measuring.resolve();
+    await flush();
+    expect(logText(panel)).not.toContain("Queued a retry");
+    expect(squareSub(panel, cells[0])).toBe("retry");
     await vi.waitFor(() => expect(runButton(panel).disabled).toBe(false), WAIT);
     expect(cells[0].status).toBe("failed");
     expect(cells[0].error).toBe("x264 gave up");
@@ -1928,7 +2270,8 @@ describe("running the sweep", () => {
 
     await pressRun(panel);
     expect(cells.map((c) => c.status)).toEqual(["done"]);
-    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "0", "-t", "2"]));
+    // The stretch from 0 to 2 s (see buildCutArgs).
+    expect(cuts()[0]).toEqual(expect.arrayContaining(["-ss", "1", "-t", "1"]));
   });
 
   // The same Stop on a file measured before ends the run there too: nothing is read back from the
@@ -2179,6 +2522,69 @@ describe("an encode ffmpeg exits non-zero from", () => {
     expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
   });
 
+  // What the core said is the only clue to a sweep where nothing encoded, so when every square failed
+  // the same way the note says what that was, rather than advising faster presets.
+  it("names what every square failed with when they all failed alike", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.exec = (args, { log }) => {
+      if (!args.includes("-crf")) return Promise.resolve(0);
+      for (const line of AV1_ENCODE_LOG) log(line);
+      return Promise.resolve(1);
+    };
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    const error = `ffmpeg exited with code 1: ${AV1_EXIT_REASON}`;
+    expect(sampledEncode.matrix.cells.map((c) => [c.status, c.error])).toEqual([
+      ["failed", error],
+      ["failed", error],
+    ]);
+    expect(runNote(panel).textContent).toBe(`No combination produced an encode: ${error}`);
+    expect(progressBar(panel).style.display).toBe("none");
+  });
+
+  it("keeps the general advice when the squares failed in different ways", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    core.exec = (args, { log }) => {
+      if (!args.includes("-crf")) return Promise.resolve(0);
+      log(args.includes("ultrafast") ? "Error while opening encoder" : "Invalid argument");
+      return Promise.resolve(1);
+    };
+    const panel = renderTab();
+
+    await pressRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.error)).toEqual([
+      "ffmpeg exited with code 1: Error while opening encoder",
+      "ffmpeg exited with code 1: Invalid argument",
+    ]);
+    expect(runNote(panel).textContent).toBe(
+      "No combination produced an encode. Try faster presets or a shorter segment.",
+    );
+  });
+
+  // The real core exited 69 from every run after one that failed. One core encodes the whole grid
+  // here, so a failed square left every square after it failing too.
+  it("measures the squares after a failed one on the same core", async () => {
+    core.leaky = true;
+    loadClip();
+    sweepOf(["ultrafast", "superfast", "veryfast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    exitOne((args) => args.includes("ultrafast"));
+    const panel = renderTab();
+
+    await pressRun(panel);
+    await settleRun(panel);
+
+    expect(sampledEncode.matrix.cells.map((c) => c.status)).toEqual(["failed", "done", "done"]);
+    expect(runNote(panel).textContent).toBe("2 of 3 encoded, 1 failed");
+  });
+
   it("says so when a released square is encoded again, and leaves the window as it was", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     loadClip();
@@ -2329,6 +2735,105 @@ describe("an encode ffmpeg exits non-zero from", () => {
 
     expect(reencode.note.textContent).toBe("Stopped.");
     expect(error).not.toHaveBeenCalled();
+  });
+});
+
+// The in-browser core cannot decode AV1, so every encode of it fails. Each way into one says so before
+// anything is loaded, read or encoded.
+describe("an AV1 file", () => {
+  /** The grid of `sweepOf(["ultrafast", "superfast"])` already measured, with nothing held. */
+  function measuredGrid(): MatrixCell[] {
+    const cells = makeMatrixCells(buildMatrixCombos(["high"], ["ultrafast", "superfast"], [1], ["lanczos"]));
+    for (const cell of cells) Object.assign(cell, { status: "done", bytes: 1024, blobs: null });
+    sampledEncode.matrix.cells = cells;
+    return cells;
+  }
+
+  /** That nothing was started: no core asked for anything, the file not read, the encoder free. */
+  function expectNothingStarted(): void {
+    expect(core.execs).toEqual([]);
+    expect(fetchFile).not.toHaveBeenCalled();
+    expect(encoderBusy()).toBe(false);
+  }
+
+  it("says so under the run button as soon as the tab is drawn", () => {
+    expect(runNote(renderTab(AV1_TRACK)).textContent).toBe(AV1_REFUSAL);
+    document.body.innerHTML = "";
+    expect(runNote(renderTab()).textContent).toBe("");
+  });
+
+  it("refuses a sweep", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    await pressRun(panel);
+
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
+    expect(sampledEncode.matrix.cells).toEqual([]);
+    expect(runButton(panel).textContent).toBe("Run Matrix");
+    expectNothingStarted();
+  });
+
+  it("refuses a retry of the squares that failed", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = measuredGrid();
+    Object.assign(cells[0], { status: "failed", bytes: null, error: "ffmpeg exited with code 1" });
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    await pressRun(panel);
+    square(panel, cells[0]).click();
+    await flush();
+
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
+    expect(cells[0].status).toBe("failed");
+    expect(runButton(panel).textContent).toBe("Retry 1 failed");
+    expectNothingStarted();
+  });
+
+  it("refuses to encode a square again, and still shows one holding its outputs", async () => {
+    loadClip();
+    sweepOf(["ultrafast", "superfast"]);
+    const cells = measuredGrid();
+    cells[1].blobs = [new Blob(["x"])];
+    const panel = renderTab(AV1_TRACK);
+    runNote(panel).textContent = "";
+
+    square(panel, cells[0]).click();
+    await flush();
+    expect(runNote(panel).textContent).toBe(AV1_REFUSAL);
+    expect(abLoads).toHaveLength(0);
+    expect(sampledEncode.matrix.selectedKey).toBeNull();
+    expectNothingStarted();
+
+    square(panel, cells[1]).click();
+    await settleRun(panel);
+    expect(abLoads).toHaveLength(1);
+    expect(sampledEncode.matrix.selectedKey).toBe(cells[1].combo.key);
+  });
+
+  it("refuses the Reencode tab's sample run and its whole-file encode", async () => {
+    loadClip();
+    renderTab(AV1_TRACK);
+    const reencode = renderReencodeTab();
+    expect(reencode.note.textContent).toBe(AV1_REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(AV1_REFUSAL);
+    reencode.note.textContent = "";
+    reencode.wholeFileNote.textContent = "";
+
+    reencode.runButton.click();
+    await vi.waitFor(() => expect(reencode.runButton.disabled).toBe(false), WAIT);
+    reencode.wholeFileButton.click();
+    await flush();
+
+    expect(reencode.note.textContent).toBe(AV1_REFUSAL);
+    expect(reencode.wholeFileNote.textContent).toBe(AV1_REFUSAL);
+    expect(reencode.wholeFileButton.disabled).toBe(false);
+    expect(downloadBlob).not.toHaveBeenCalled();
+    expectNothingStarted();
   });
 });
 
@@ -2587,36 +3092,6 @@ describe("one encode at a time", () => {
 // A file load or Reset replaces everything a run was working from, so it stops the run first. What
 // that run still has to unwind afterwards is its own business, and leaves the next file alone.
 describe("a run across a file change", () => {
-  /**
-   * Loads a.mp4 and sweeps it until its one square is encoded and being measured, which is held
-   * there, then loads b.mp4. Measuring is not the core's work, so the load cannot cut it short.
-   * `cut` false takes the keyframe table from both files, so each run writes the whole video into
-   * the core instead. Hands back the page and what lets the old sweep's measuring finish.
-   */
-  async function loadOverMeasuringSweep(
-    cut = true,
-  ): Promise<ReturnType<typeof mountLoader> & { measured: () => void }> {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const page = mountLoader();
-    await page.loader.loadFile(new File([CLIP_BYTES], "a.mp4"));
-    if (!cut) state.keyframeTimestampsSec = [];
-    sweepOf(["ultrafast"]);
-    vi.spyOn(Math, "random").mockReturnValue(0);
-    const measuring = deferred<void>();
-    let measured = false;
-    slow.measure = () => {
-      measured = true;
-      return measuring.promise;
-    };
-    runButton(page.els.panels.compare).click();
-    await vi.waitFor(() => expect(measured).toBe(true), WAIT);
-
-    await page.loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
-    if (!cut) state.keyframeTimestampsSec = [];
-    slow.measure = null;
-    return { ...page, measured: () => measuring.resolve() };
-  }
-
   it("stops a sweep when another file is loaded, and sweeps the new one from scratch", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { els, loader } = mountLoader();
@@ -2818,32 +3293,24 @@ describe("a run across a file change", () => {
     expect(fetchFile).toHaveBeenCalledTimes(2);
   });
 
-  // When the old sweep's measuring comes back, the grid is the next file's, and none of the outputs
-  // it holds are dropped to keep within a budget that was the old run's to keep.
-  it("drops none of the next file's outputs when a sweep stopped by a file load catches up", async () => {
-    const { measured } = await loadOverMeasuringSweep();
-    // The next file's grid holding more than a sweep keeps, as it does once a released square has
-    // been encoded again for the A/B window on top of the rest.
-    const cells = makeMatrixCells(buildMatrixCombos(["high", "low"], ["fast"], [1], ["lanczos"]));
-    for (const cell of cells) {
-      cell.status = "done";
-      cell.bytes = 100 * 1024 * 1024;
-      cell.blobs = [new Blob(["x"])];
-    }
-    sampledEncode.matrix.cells = cells;
-    sampledEncode.matrix.selectedKey = cells[0].combo.key;
+  // Without a keyframe table every run writes the whole video into the core under one name. Loading
+  // a sweep's winner into the A/B window is not the core's work, so a file load cannot cut it short:
+  // the old sweep catching up from it once the next file's sweep has written its own copy there
+  // leaves that copy be.
+  it("leaves the next file's video in the core when a sweep stopped while loading its winner catches up", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { els, loader } = mountLoader();
+    await loader.loadFile(new File([CLIP_BYTES], "a.mp4"));
+    state.keyframeTimestampsSec = [];
+    sweepOf(["ultrafast"]);
+    vi.spyOn(Math, "random").mockReturnValue(0);
+    runButton(els.panels.compare).click();
+    await vi.waitFor(() => expect(settleAbLoad).not.toBeNull(), WAIT);
+    const oldLoad = settleAbLoad!;
+    settleAbLoad = null;
 
-    measured();
-    await flush();
-
-    expect(cells.map((c) => c.blobs?.length)).toEqual([1, 1]);
-    expect(encoderBusy()).toBe(false);
-  });
-
-  // Without a keyframe table every run writes the whole video into the core under one name. The old
-  // sweep catching up once the next file's sweep has written its own copy there leaves that copy be.
-  it("leaves the next file's video in the core when a sweep stopped by a file load catches up", async () => {
-    const { els, measured } = await loadOverMeasuringSweep(false);
+    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    state.keyframeTimestampsSec = [];
     const [firstCore] = ffmpegPool(1);
     sweepOf(["superfast"]);
     core.exec = (args) => (args.includes("-crf") ? new Promise<void>(() => {}) : Promise.resolve());
@@ -2851,7 +3318,8 @@ describe("a run across a file change", () => {
     await vi.waitFor(() => expect(encodes()).toHaveLength(2), WAIT);
     expect(firstCore.has("et_in.mp4")).toBe(true);
 
-    measured();
+    oldLoad.resolve();
+    await flush();
     await flush();
 
     expect(firstCore.has("et_in.mp4")).toBe(true);

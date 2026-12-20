@@ -5,7 +5,8 @@
 //
 // - exec hands the script what prints a line to the core's log, and resolves ffmpeg's exit code;
 // - terminate() rejects every call still in flight with "called FFmpeg.terminate()";
-// - readFile hands back as many bytes as the control's `sizeOf` says the last exec's output came to.
+// - readFile hands back as many bytes as the control's `sizeOf` says the last exec's output came to;
+// - with the control's `leaky` set, an exec exiting non-zero leaves its core exiting 69 from then on.
 //
 // Unlike helpers/realisticCore, nothing is answered in a macrotask of its own and there is no
 // filesystem: a call finishes as soon as its script does.
@@ -30,6 +31,12 @@ export interface FakeCoreControl {
   /** Where present, the paths written into the cores, and deleted from them, in order. */
   writes?: string[];
   deletes?: string[];
+  /**
+   * Where set, a core that has run an exec exiting non-zero exits 69 from every exec after it, as the
+   * real core was measured to: FFmpeg's count of frames that failed to decode outlives a run, so the
+   * runs after a failed one wrote all of their output and still exited 69.
+   */
+  leaky?: boolean;
 }
 
 export interface FakeCoreOptions {
@@ -47,6 +54,8 @@ export function makeFakeCore(core: FakeCoreControl, options: FakeCoreOptions = {
     private onLog: ((payload: { message: string }) => void) | null = null;
     /** The command whose output the next read hands back. */
     private lastExec: string[] = [];
+    /** Whether an exec of this core has exited non-zero (see `leaky`). */
+    private failed = false;
     /** The calls still in flight, which terminate() fails the way the real core does. */
     private pending: ((err: Error) => void)[] = [];
 
@@ -84,14 +93,19 @@ export function makeFakeCore(core: FakeCoreControl, options: FakeCoreOptions = {
       core.execs.push(args);
       this.lastExec = args;
       const log = (message: string): void => this.onLog?.({ message });
-      const script = (): Promise<number | void> => (core.exec ? core.exec(args, { log }) : Promise.resolve());
+      const exitCode = (code: number | void): number => {
+        const exit = core.leaky && this.failed ? 69 : (code ?? 0);
+        if (exit !== 0) this.failed = true;
+        return exit;
+      };
+      const script = (): Promise<number> => (core.exec ? core.exec(args, { log }) : Promise.resolve()).then(exitCode);
       if (options.execInFlightBeforeScript) {
         return new Promise<number>((resolve, reject) => {
           this.pending.push(reject);
-          script().then((code) => resolve(code ?? 0), reject);
+          script().then(resolve, reject);
         });
       }
-      return this.inFlight(script()).then((code) => code ?? 0);
+      return this.inFlight(script());
     }
 
     readFile(): Promise<Uint8Array> {

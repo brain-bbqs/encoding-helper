@@ -7,7 +7,9 @@
 // the Playwright global setup and kept out of git.
 //
 // It is deliberately shaped like the reference demo: thirty seconds, a three-second GOP, a CRF
-// encode (so the bitrate plot has a shape rather than a flat line), AAC audio, and faststart.
+// encode (so the bitrate plot has a shape rather than a flat line), AAC audio, and faststart. The
+// same video written as fragments sits beside it for the tests of how such files are read, and a
+// short one in the demo set's Motion JPEG for those of a codec no browser decodes.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -21,17 +23,92 @@ const FIXTURE_PATH = join(FIXTURE_DIR, "demo-reference.mp4");
 /** The fixture's length, which the bitrate plot's one-window-per-second binning is read against. */
 export const FIXTURE_SECONDS = 30;
 
-const FIXTURE_FPS = 30;
+/** The fixtures' frame rate. */
+export const FIXTURE_FPS = 30;
+
+/** Builds the fixture if it is not already there, and returns its path. */
+export function buildFixtureVideo(): string {
+  return buildVideo(FIXTURE_PATH, FIXTURE_SECONDS, h264Output("+faststart"));
+}
 
 /**
- * Builds the fixture if it is not already there, and returns its path.
+ * The same video as ffmpeg's `-movflags frag_keyframe` writes it, built if it is not already there:
+ * a fragment from every keyframe, with no empty moov ahead of them, so the first fragment's samples
+ * (its first GOP, three seconds) are in the moov's own sample table and the rest in moof boxes after
+ * it. With `global_sidx` as well, ffmpeg inserts its sidx boxes ahead of the fragments once they are
+ * written and leaves each moof pointing where its data was before that: short of it, so past the first
+ * fragment nothing decodes. With `empty_moov` too, the first fragment is a moof like the rest, and
+ * nothing decodes at all. Returns its path.
+ */
+export function buildFragmentedFixtureVideo(
+  movflags: "frag_keyframe" | "frag_keyframe+global_sidx" | "frag_keyframe+empty_moov+global_sidx" = "frag_keyframe",
+): string {
+  return buildVideo(
+    join(FIXTURE_DIR, `demo-reference-${movflags.replace(/\+/g, "-")}.mp4`),
+    FIXTURE_SECONDS,
+    h264Output(movflags),
+  );
+}
+
+/** How long the Motion JPEG fixture runs: every frame is a whole JPEG, so it is kept short. */
+export const MJPEG_FIXTURE_SECONDS = 6;
+
+/**
+ * The demo set's Motion JPEG file as scripts/generate-demos.sh writes it, from six seconds of the same
+ * picture and tone, built if it is not already there: every frame a JPEG, under QuickTime's `jpeg`
+ * sample entry (which mp4box lists no video track for), beside 16-bit PCM, in a MOV. No browser
+ * decodes its video, and an MP4 cannot hold its audio as it is. Returns its path.
+ */
+export function buildMjpegFixtureVideo(): string {
+  const output = ["-c:v", "mjpeg", "-q:v", "6", "-pix_fmt", "yuvj420p", "-c:a", "pcm_s16le"];
+  return buildVideo(join(FIXTURE_DIR, "demo-mjpeg.mov"), MJPEG_FIXTURE_SECONDS, output);
+}
+
+/** The reference encode's output options, written into the container `movflags` describe. */
+function h264Output(movflags: string): string[] {
+  return [
+    "-c:v",
+    "libx264",
+    // x264 splits a frame across its worker threads, and how it splits depends on how many
+    // there are, which is the runner's core count. Left to itself the same command re-encodes
+    // to different bytes on a differently-sized machine, and those bytes are on screen in the
+    // snapshots (box offsets, sizes, the bitrate plot's shape), so the run reads as a visual
+    // change with no code change behind it. One thread is slower and deterministic.
+    "-threads",
+    "1",
+    // x264 also picks some algorithms by CPU (its float mbtree propagation and an asm-only
+    // intra mode search), so an AVX-512 runner and an AVX2 one encoded different bytes and a
+    // few bitrate-plot steps moved between builds. This pins both to the portable versions,
+    // at no measurable cost; -cpuflags above does not reach x264, which detects the CPU itself.
+    "-x264-params",
+    "cpu-independent=1",
+    "-preset",
+    "veryfast",
+    "-crf",
+    "23",
+    "-pix_fmt",
+    "yuv420p",
+    "-g",
+    String(FIXTURE_FPS * 3),
+    "-c:a",
+    "aac",
+    "-b:a",
+    "64k",
+    "-movflags",
+    movflags,
+  ];
+}
+
+/**
+ * Encodes `seconds` of the test picture and tone to `path` with the output options `output`, unless
+ * the file is already there.
  *
  * ffmpeg is taken from FFMPEG_PATH or the PATH. It is a hard requirement rather than a skip: a
  * silently skipped suite is worse than a loud missing dependency, and this repository already needs
  * ffmpeg to generate the demo set it is standing in for.
  */
-export function buildFixtureVideo(): string {
-  if (existsSync(FIXTURE_PATH)) return FIXTURE_PATH;
+function buildVideo(path: string, seconds: number, output: string[]): string {
+  if (existsSync(path)) return path;
   mkdirSync(FIXTURE_DIR, { recursive: true });
   const ffmpeg = process.env.FFMPEG_PATH ?? "ffmpeg";
   try {
@@ -50,41 +127,13 @@ export function buildFixtureVideo(): string {
         "-f",
         "lavfi",
         "-i",
-        `testsrc2=size=320x240:rate=${FIXTURE_FPS}:duration=${FIXTURE_SECONDS}`,
+        `testsrc2=size=320x240:rate=${FIXTURE_FPS}:duration=${seconds}`,
         "-f",
         "lavfi",
         "-i",
-        `sine=frequency=440:duration=${FIXTURE_SECONDS}`,
-        "-c:v",
-        "libx264",
-        // x264 splits a frame across its worker threads, and how it splits depends on how many
-        // there are, which is the runner's core count. Left to itself the same command re-encodes
-        // to different bytes on a differently-sized machine, and those bytes are on screen in the
-        // snapshots (box offsets, sizes, the bitrate plot's shape), so the run reads as a visual
-        // change with no code change behind it. One thread is slower and deterministic.
-        "-threads",
-        "1",
-        // x264 also picks some algorithms by CPU (its float mbtree propagation and an asm-only
-        // intra mode search), so an AVX-512 runner and an AVX2 one encoded different bytes and a
-        // few bitrate-plot steps moved between builds. This pins both to the portable versions,
-        // at no measurable cost; -cpuflags above does not reach x264, which detects the CPU itself.
-        "-x264-params",
-        "cpu-independent=1",
-        "-preset",
-        "veryfast",
-        "-crf",
-        "23",
-        "-pix_fmt",
-        "yuv420p",
-        "-g",
-        String(FIXTURE_FPS * 3),
-        "-c:a",
-        "aac",
-        "-b:a",
-        "64k",
-        "-movflags",
-        "+faststart",
-        FIXTURE_PATH,
+        `sine=frequency=440:duration=${seconds}`,
+        ...output,
+        path,
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
     );
@@ -94,5 +143,5 @@ export function buildFixtureVideo(): string {
         `PATH, or FFMPEG_PATH pointing at one.\n${err instanceof Error ? err.message : String(err)}`,
     );
   }
-  return FIXTURE_PATH;
+  return path;
 }

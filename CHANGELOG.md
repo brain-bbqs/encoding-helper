@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.5.35
+
+#### 🐛 Bug Fix
+
+- Motion JPEG, ProRes, MPEG-2 and other MOV and MP4 videos now open, PCM audio now encodes, and multi-track files show the tracks ffmpeg encodes ([#112](https://github.com/brain-bbqs/encoding-helper/pull/112))
+
+## 1.5.34
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples now match the original on videos whose edit list holds several edits, plays at another rate, or ends early ([#110](https://github.com/brain-bbqs/encoding-helper/pull/110))
+
+## 1.5.33
+
+#### 🐛 Bug Fix
+
+- Side-by-Side lines up and shows or explains the original on videos without usable keyframes, and Inspect and the seeking test stop reporting keyframes such videos lack ([#109](https://github.com/brain-bbqs/encoding-helper/pull/109))
+
+## 1.5.32
+
+#### 🐛 Bug Fix
+
+- In-browser encodes refuse AV1 up front, failures say why without breaking later encodes, and Side-by-Side plays the encode when the browser cannot decode the original ([#106](https://github.com/brain-bbqs/encoding-helper/pull/106))
+
+## 1.5.31
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples no longer show stray frames past their end or lose their last frame, and size estimates now count exactly the frames encoded ([#107](https://github.com/brain-bbqs/encoding-helper/pull/107))
+
+## 1.5.30
+
+#### 🐛 Bug Fix
+
+- Fragmented MP4s that keep their first fragment in the moov (ffmpeg's frag_keyframe) now load and sample in full instead of as their first few seconds ([#108](https://github.com/brain-bbqs/encoding-helper/pull/108))
+
+## 1.5.29
+
+#### 🐛 Bug Fix
+
+- Side-by-Side no longer pairs encoded frames with the wrong original frames on B-frame or trimmed videos, and the seeking test's keyframe distances are now correct ([#105](https://github.com/brain-bbqs/encoding-helper/pull/105))
+
+## 1.5.28
+
+#### 🐛 Bug Fix
+
+- Encodes at a changed frame rate now show the right source frames, and Side-by-Side samples no longer fall an extra frame behind the original pane ([#104](https://github.com/brain-bbqs/encoding-helper/pull/104))
+
+## 1.5.27
+
+#### 🐛 Bug Fix
+
+- Side-by-Side no longer repeats or skips frames, keeps both panes on one frame, ends segments at their last video frame, and its segment buttons no longer get stuck ([#103](https://github.com/brain-bbqs/encoding-helper/pull/103))
+
 ## 1.5.26
 
 #### 🐛 Bug Fix

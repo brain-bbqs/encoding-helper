@@ -9,16 +9,16 @@
 
 import { errorMessage } from "@brain-bbqs/utils";
 import { fetchFile } from "@ffmpeg/util";
-import { buildFfmpegArgs } from "../lib/cliCommand";
+import { buildCutArgs, buildFfmpegArgs, buildTrimArgs } from "../lib/cliCommand";
+import { coreDecodeRefusal } from "../lib/coreCodecs";
 import { button, h } from "@brain-bbqs/ui";
 import { RunStopped, stopEncoderRun, throwIfStopped, type EncoderRun } from "../lib/encoderRun";
 import { parseFfmpegTimeSeconds, type FfmpegWorker } from "../lib/ffmpegEngine";
-import { drainWithPool, ffmpegPool, poolSizeFor } from "../lib/ffmpegPool";
-import { ensureMediabunny } from "../lib/mediabunny";
-import { snapToKeyframe } from "../lib/mp4boxParser";
+import { drainWithPool, ffmpegPool, poolSizeFor, wholeFileCores } from "../lib/ffmpegPool";
+import { canCutStretches, stretchStart } from "../lib/mp4boxParser";
 import { extOf } from "../lib/save";
 import { windowsForRun } from "../lib/sizeEstimate";
-import { currentVideoInfo, sampledEncode, state } from "../lib/state";
+import { currentVideoInfo, sampledEncode, state, videoTrackInfo } from "../lib/state";
 import type { CliState, SampleWindow } from "../lib/types";
 import {
   clampToField,
@@ -29,6 +29,18 @@ import {
   progressBar,
   resetProgressFill,
 } from "./formControls";
+
+/**
+ * Says in `note` why the loaded video cannot be encoded in the browser at all (see
+ * coreDecodeRefusal), and whether it did. Each way into an encode asks before it takes the encoder,
+ * so a refused one loads no core and reads none of the file; the tabs ask as they are drawn too, so
+ * the reason is there before anything is pressed.
+ */
+export function refuseUndecodableSource(note: HTMLElement): boolean {
+  const refusal = coreDecodeRefusal(videoTrackInfo());
+  if (refusal) note.textContent = refusal;
+  return refusal != null;
+}
 
 /** The controls a run drives: its buttons, its bar, the line under it and its console. */
 export interface RunUi {
@@ -179,24 +191,33 @@ function inputNameFor(source: SourceBytes): string {
 }
 
 /** The stretches the next run covers: the last run's where they still fit what the fields ask for
- * (see windowsForRun), each snapped to a keyframe so it can be cut out by copy. A file whose
- * container gave no keyframe table keeps the unsnapped starts, and the old whole-file trim is used. */
+ * (see windowsForRun), each snapped to a keyframe so it can be cut out by copy. A file with no
+ * keyframe to start one on (no keyframe table, or every keyframe before zero) has each snapped to a
+ * frame instead, which its trim out of the whole video starts on (see stretchStart). */
 export function runWindows(): SampleWindow[] {
-  const snap = (seconds: number): number => snapToKeyframe(state.keyframeTimestampsSec, seconds);
   return windowsForRun(
     sampledEncode.sampled,
     state.duration ?? 0,
     sampledEncode.duration,
     sampledEncode.segments,
-    snap,
+    cutStart,
   );
 }
 
-/** Whether stretches can be cut out of the source ahead of encoding them. Needs the keyframe table:
- * without it a copy-cut lands wherever ffmpeg's own seek decides, which the A/B window's original
- * side would then be misaligned against. */
-function canCutSnippets(): boolean {
-  return state.keyframeTimestampsSec.length > 0;
+/** Where a stretch asked to start at `seconds` starts on the loaded file: the keyframe it is cut at,
+ * or the frame it is trimmed from (see stretchStart). */
+export function cutStart(seconds: number): number {
+  return stretchStart(state, seconds);
+}
+
+/** Whether stretches can be cut out of the source ahead of encoding them. Needs a keyframe at or
+ * after zero to start them on: without one a copy-cut lands wherever ffmpeg's own seek decides, which
+ * the A/B window's original side would then be misaligned against, and a keyframe an edit list puts
+ * before zero takes the frames it never shows into the cut with it. Which of the two a run does
+ * changes the command its stretches are encoded with (see encodeSegment), so the measurement cache
+ * asks it too. */
+export function canCutSnippets(): boolean {
+  return canCutStretches(state);
 }
 
 /**
@@ -205,12 +226,14 @@ function canCutSnippets(): boolean {
  * Named for the loaded file and the seconds it holds, so a later run over the same stretch finds it
  * already there, and a different video can never be handed one of the last one's cuts. Read off the
  * loaded source rather than off any bytes in hand, so the name is the same whether or not the file
- * has been fetched yet, which is what lets a run decide it needs no fetch at all.
+ * has been fetched yet, which is what lets a run decide it needs no fetch at all. Its extension is
+ * the container the file's stretches are copied into, which ffmpeg writes by it (see
+ * AppState.cutContainer).
  */
 function snippetName(window: SampleWindow): string {
   const source = state.source;
   const stamp = `${window.startSeconds.toFixed(3)}_${window.seconds.toFixed(3)}`;
-  return `et_snip_${hashName(`${source?.name ?? ""}:${source?.size ?? 0}`)}_${stamp}.mp4`;
+  return `et_snip_${hashName(`${source?.name ?? ""}:${source?.size ?? 0}`)}_${stamp}.${state.cutContainer}`;
 }
 
 /** A short, stable id for a file, so two different videos cannot share a cut stretch's name. */
@@ -243,10 +266,10 @@ async function ensureSnippets(
   const source = await sourceForWindows(names, cutter);
   if (source) await cutSnippets(run, windows, names, source, cutter, ui);
   // Read out of the core and kept for the run. Every core encodes from its own filesystem, so each
-  // needs the cuts anyway; holding them here as well is what lets a core that crashed (and so
-  // came back with an empty filesystem) be handed them again instead of failing every square it
-  // is given afterwards. They are a few hundred KB apiece, which is the whole reason a pool is
-  // affordable: a copy of the video per core would not be.
+  // needs the cuts anyway; holding them here as well is what lets a core that was replaced (after a
+  // crash, or a run ffmpeg exited non-zero from, so with an empty filesystem) be handed them again
+  // instead of failing every square it is given afterwards. They are a few hundred KB apiece, which
+  // is the whole reason a pool is affordable: a copy of the video per core would not be.
   //
   // Checked before each read: the source's delete that ends the cuts resolves even when a stop has
   // closed the core meanwhile, so the first read is where a stop landing then is caught, and a stop
@@ -276,31 +299,15 @@ async function cutSnippets(
       if (cutter.has(name)) continue;
       ui.note.textContent = "Cutting the sampled video out of the source…";
       await cutter.ensureInput(inputName, source.data);
-      const args = [
-        "-y",
-        // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
-        // file and throw away everything before the stretch asked for.
-        "-ss",
-        String(window.startSeconds),
-        "-i",
-        inputName,
-        "-t",
-        String(window.seconds),
-        "-c",
-        "copy",
-        // The cut starts on a keyframe, so the copied packets carry timestamps from part-way into
-        // the source; this rebases them to zero, leaving a file that plays from its own beginning.
-        "-avoid_negative_ts",
-        "make_zero",
-        name,
-      ];
+      const args = buildCutArgs(window, state, inputName, name);
       cutter.setHandlers((msg) => logLine(ui.log, msg, "info"), null);
       logLine(ui.log, "$ ffmpeg " + args.join(" "), "success");
       await cutter.runToFile(args, name);
     }
   } finally {
-    // A refused cut throws past the loop on a core that stays up. Its name says only what type of
-    // file it is, so a source left behind would be cut in place of the next file of that type.
+    // Its name says only what type of file it is, so a source left behind would be cut in place of
+    // the next file of that type. A cut ffmpeg refused has already replaced the core, filesystem and
+    // all (see execToEnd in ffmpegEngine), which leaves this nothing to delete.
     await cutter.deleteFile(inputName);
   }
 }
@@ -314,11 +321,12 @@ async function sourceForWindows(names: string[], cutter: FfmpegWorker): Promise<
 }
 
 /**
- * Encodes one already-cut stretch at `cliState` and hands back the result.
+ * Encodes one stretch at `cliState` and hands back the result.
  *
  * Shared by both tabs, so a matrix square and a single run are the same encode over the same
  * seconds. `input` is the stretch `window` cut out beforehand where the container allowed it
- * (`preCut`), and the whole video otherwise, in which case the trim is done here as it always was.
+ * (`preCut`), and the whole video otherwise, which the encode trims the stretch out of by its frames
+ * (see buildTrimArgs).
  */
 async function encodeSegment(
   cliState: CliState,
@@ -329,27 +337,32 @@ async function encodeSegment(
 ): Promise<Blob> {
   const info = currentVideoInfo();
   if (!info) throw new Error("No video track loaded");
-  // A core that ran out of memory part-way through a sweep was thrown away and comes back empty,
-  // so what it reads is checked here rather than once before the run: without this, one square
-  // crashing a core failed every later square that core was handed, for a missing input rather
-  // than for anything wrong with the settings. A core that still holds the file does nothing.
+  // A core that crashed part-way through a sweep, or ran a square ffmpeg exited non-zero from, was
+  // replaced and comes back empty, so what it reads is checked here rather than once before the run:
+  // without this, one square failing on a core failed every later square that core was handed, for
+  // a missing input rather than for anything wrong with the settings. A core that still holds the
+  // file does nothing.
   // Stopping the run meanwhile fails the write, or the load before it, as it fails the encode.
   await worker.ensureInput(input.name, input.data);
   // Named per core: two of them writing "et_out.mp4" would be one filesystem each, but the name is
   // also what the log shows, and a shared one would read as the same encode running twice.
   const outputName = `et_out_${worker.id}.mp4`;
-  const args = buildFfmpegArgs(cliState, info, input.name, outputName);
+  // A cut stretch's video is moved back to start at zero, where the window says the stretch starts
+  // (see FfmpegArgsOptions.startVideoAtZero). Left where the cut put it, just after its audio, a gap
+  // of half a frame or more was filled by repeating the first frame, which put every later one a
+  // frame late, and a typed rate was counted from before the stretch's first frame. It also stops at
+  // the stretch's length (see FfmpegArgsOptions.stretchSeconds). A trim out of the whole video does
+  // both as well, after dropping the frames ahead of the stretch.
+  const args = input.preCut
+    ? buildFfmpegArgs(cliState, info, input.name, outputName, {
+        startVideoAtZero: true,
+        stretchSeconds: input.window.seconds,
+      })
+    : buildTrimArgs(cliState, info, input.window, state, input.name, outputName);
   // The stretch's own seconds, cut or trimmed, rather than the Compare tab's Duration field: the
   // Reencode tab's stretch is a fixed length whatever the field says, and a bar measured against
   // the field stopped part-way and then jumped to full.
   const length = input.window.seconds;
-  if (!input.preCut) {
-    // Trim after -i (not before) so the cut is frame-accurate rather than snapped to the nearest
-    // preceding keyframe: the two sides need to show the same content, not just start "close
-    // enough". Only reached when the stretch could not be cut out beforehand.
-    const iIdx = args.indexOf("-i");
-    args.splice(iIdx + 2, 0, "-ss", String(input.window.startSeconds), "-t", String(input.window.seconds));
-  }
   worker.setHandlers((msg) => {
     logLine(ui.log, prefixed(worker, msg), "info");
     // Progress is taken from the status lines rather than from the core's own progress events,
@@ -367,9 +380,9 @@ async function encodeSegment(
 /**
  * Readies everything a run encodes from: the stretches, and a file per stretch to read.
  *
- * Where the container gives up a keyframe table, each stretch is cut out once with a stream copy
- * and every encode reads that instead of the whole video. Where it does not, the whole video goes
- * in and each encode trims it itself, which is what the tab did before any of this.
+ * Where the container gives up a keyframe to start them on (see canCutSnippets), each stretch is cut
+ * out once with a stream copy and every encode reads that instead of the whole video. Where it does
+ * not, the whole video goes in and each encode trims its stretch out of it (see buildTrimArgs).
  */
 export async function prepareRun(
   run: EncoderRun,
@@ -429,6 +442,11 @@ export interface RunInputs {
  * spread of the file the projection was taken over rather than whichever stretch happened to be
  * first.
  *
+ * `measured` is the stretches the projection is taken over: the ones asked for, which each encode
+ * holds whether it was cut (it stops there) or trimmed. The length of an encode's file ran past them
+ * by the copied audio's last packet, about a frame, and the source side of the ratio then counted the
+ * frame after each stretch too: on a file with a keyframe a second, the largest frame there is.
+ *
  * Given more than one core, the stretches encode side by side on them. A sweep hands one core in,
  * since its cores are already busy with the other squares.
  */
@@ -444,7 +462,6 @@ export async function encodeWindows(
   // Indexed rather than pushed, since the cores finish in whatever order they finish: the A/B
   // window plays the stretches in the order they were sampled, not the order they came back in.
   const blobs = new Array<Blob | null>(windows.length).fill(null);
-  const measured = new Array<SampleWindow | null>(windows.length).fill(null);
   const fractions = new Array<number>(windows.length).fill(0);
   const report = (): void => onProgress(fractions.reduce((sum, f) => sum + f, 0) / windows.length);
 
@@ -465,44 +482,19 @@ export async function encodeWindows(
       fractions[index] = 1;
       report();
       blobs[index] = blob;
-      let seconds = window.seconds;
-      try {
-        const measuredSeconds = await segmentDuration(blob);
-        if (measuredSeconds > 0) seconds = measuredSeconds;
-      } catch {
-        // The projection falls back to the requested length; the encode itself is still good.
-      }
-      measured[index] = { startSeconds: window.startSeconds, seconds };
     },
     () => run.stopped,
   );
 
   throwIfStopped(run);
-  if (!blobs.length || !allFilled(blobs) || !allFilled(measured)) throw new Error("No segment of video to encode");
-  return { blobs, bytes: blobs.reduce((sum, b) => sum + b.size, 0), measured };
+  if (!blobs.length || !allFilled(blobs)) throw new Error("No segment of video to encode");
+  return { blobs, bytes: blobs.reduce((sum, b) => sum + b.size, 0), measured: windows };
 }
 
 /** Whether every slot of a list filled in by index was filled. A drain that ran to the end with no
  * stop fills every one, so this narrows the type rather than catching a run that came back short. */
 function allFilled<T>(list: (T | null)[]): list is T[] {
   return list.every((item) => item != null);
-}
-
-/**
- * The encoded segment's own playback length, which the size projection is taken over.
- *
- * Disposed on the way out: a default sweep measures 120 of these, and an Input left open holds the
- * blob and whatever the browser gave it to read the blob with. Leaked by the hundred, the browser
- * eventually refuses to decode anything at all.
- */
-async function segmentDuration(blob: Blob): Promise<number> {
-  const mb = await ensureMediabunny();
-  const input = new mb.Input({ source: new mb.BlobSource(blob), formats: mb.ALL_FORMATS });
-  try {
-    return await input.computeDuration();
-  } finally {
-    input.dispose();
-  }
 }
 
 /**
@@ -533,7 +525,10 @@ export async function dropWholeFileInput(inputs: RunInputs | null): Promise<void
  * console empty through a download of tens of megabytes.
  */
 export function acquireWorkers(run: EncoderRun, taskCount: number, ui: RunUi): FfmpegWorker[] {
-  const workers = ffmpegPool(poolSizeFor(taskCount));
+  // With nothing to cut, every core is handed the whole video and holds it for the run (see
+  // wholeFileCores); cut stretches are a few hundred kilobytes a core.
+  const cap = canCutSnippets() ? Infinity : wholeFileCores(state.source?.size ?? 0);
+  const workers = ffmpegPool(Math.min(poolSizeFor(taskCount), cap));
   for (const worker of workers) {
     run.workers.add(worker);
     worker.setHandlers((msg) => logLine(ui.log, prefixed(worker, msg), "info"), null);

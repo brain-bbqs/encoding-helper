@@ -122,7 +122,8 @@ function cellFace(cell: MatrixCell, est: SizeEstimate | null): CellFace {
     };
   }
   if (cell.status === "failed") {
-    const text = `${settings}: ${cell.error ?? "failed"}. Click to try it again.`;
+    // Without the reason's own full stop, which the crash messages end on, before the sentence after it.
+    const text = `${settings}: ${(cell.error ?? "failed").replace(/\.+$/, "")}. Click to try it again.`;
     return {
       main: "✕",
       factor: "",

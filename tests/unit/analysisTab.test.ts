@@ -355,6 +355,8 @@ describe("renderAnalysisTab", () => {
     expect(md).toContain("```bash");
     expect(md).toContain("-crf 28");
     expect(md).toContain("-preset veryfast");
+    // The command a user copies runs on their whole file, whose video starts where it starts.
+    expect(md).not.toContain("STARTPTS");
   });
 
   it("adds the A/B comparison and its projection once one has been run", () => {
@@ -781,6 +783,19 @@ describe("renderAnalysisTab", () => {
     loadClip({ tracks: [{ ...VIDEO_TRACK, displayWidth: 640, displayHeight: 360 }] });
     renderAnalysisTab(el);
     expect(markdown(el)).toContain("| Display Size | 640×360 |");
+  });
+
+  // The headline states the duration as the overview does, readable part and all.
+  it("calls the duration of a file whose later fragments point at the wrong bytes readable in the headline", () => {
+    const el = panel();
+    loadClip();
+    state.duration = 3;
+    state.unreadableFromSec = 3;
+    state.wholeDuration = 30;
+    renderAnalysisTab(el);
+    const md = markdown(el);
+    expect(md).toContain("**Duration:** 3.000 s readable");
+    expect(md).toContain("| Duration | 3.000 s readable |");
   });
 
   it("leaves the frame rate out of the headline when the file does not state one", () => {

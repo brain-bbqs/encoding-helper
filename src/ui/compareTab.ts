@@ -7,7 +7,15 @@
 // command that setting comes to.
 
 import { errorMessage } from "@brain-bbqs/utils";
-import { buildFfmpegArgs, describeScale, encodedFileName, formatCliCommand, isDownscale } from "../lib/cliCommand";
+import {
+  buildCutArgs,
+  buildFfmpegArgs,
+  buildTrimArgs,
+  describeScale,
+  encodedFileName,
+  formatCliCommand,
+  isDownscale,
+} from "../lib/cliCommand";
 import { button, h } from "@brain-bbqs/ui";
 import { cmdBlock, section } from "../lib/dom";
 import {
@@ -59,11 +67,14 @@ import { fieldHead, finishFill, logLine } from "./formControls";
 import { renderMatrixSummary, renderMatrixTable } from "./matrixPanel";
 import {
   acquireWorkers,
+  canCutSnippets,
+  cutStart,
   dropWholeFileInput,
   encodeWindows,
   endRunUi,
   onRunPress,
   prepareRun,
+  refuseUndecodableSource,
   reportRunFailure,
   runControls,
   runWindows,
@@ -120,6 +131,9 @@ export function renderCompareTab(panel: HTMLElement): void {
   sec.append(sampleFields("et"));
 
   const { nodes: runNodes, ui: runUi } = runControls(runActionLabel);
+  // Said before anything is pressed, since nothing pressed here could encode it (each press says so
+  // again).
+  refuseUndecodableSource(runUi.note);
   const matrixSec = h("div", "section matrix-section");
   matrixSec.style.display = "none";
   const resultSec = h("div", "section");
@@ -335,6 +349,7 @@ async function runMatrix(ui: MatrixUi): Promise<void> {
     ui.note.textContent = "Tick at least one quality level and one preset first.";
     return;
   }
+  if (refuseUndecodableSource(ui.note)) return;
   // Taken before the file is read to sample it, which for a URL can be seconds of reading: nothing
   // else may start encoding in that gap.
   const run = claimEncoder("Compare Quality", true, ui.note);
@@ -385,10 +400,14 @@ async function sweepWindows(run: EncoderRun): Promise<SampleWindow[]> {
   // run's stretches are worth taking up instead.
   const remembered =
     fresh !== sampledEncode.sampled && checksum
-      ? await matrixCache.recallWindows(checksum, sampledEncode.duration, sampledEncode.segments)
+      ? await matrixCache.recallWindows(checksum, sampledEncode.duration, sampledEncode.segments, state.duration ?? 0)
       : null;
   throwIfAbandoned(run);
-  const windows = remembered ?? fresh;
+  // Snapped again: a build before this one timed keyframes off the sample table without the file's
+  // edit list, and so remembered stretches starting a few frames after the keyframes the cut starts
+  // on (two frames, under x264's B-frames), which the A/B window's original side would have shown.
+  // A stretch that already starts on a keyframe stays where it is.
+  const windows = remembered?.map((w) => ({ ...w, startSeconds: cutStart(w.startSeconds) })) ?? fresh;
   if (checksum) matrixCache.rememberWindows(checksum, sampledEncode.duration, sampledEncode.segments, windows);
   return windows;
 }
@@ -409,11 +428,31 @@ async function fileChecksum(): Promise<string | null> {
   }
 }
 
-/** What one square is remembered under: this file, this command, these stretches. */
+/** What one square is remembered under: this file, these commands, these stretches. The command is
+ * the one its stretches are encoded with, which moves the video of a stretch cut out beforehand back
+ * to zero and stops it at the stretch's length (see canCutSnippets), so a square measured without
+ * that is not read back for it. The cuts those stretches are copied out with are in it too: the
+ * same stretches cut another way are other frames, so a square measured over an earlier cut is
+ * measured again rather than read back. A file with nothing to cut has each stretch's trim out of the
+ * whole video instead, which names the frames it starts on (see buildTrimArgs): a square trimmed by
+ * time, as before frames were counted, or over other frames, is measured again. */
 function cellCacheKey(checksum: string, cell: MatrixCell): string | null {
   const info = currentVideoInfo();
   if (!info) return null;
-  return measurementKey(checksum, buildFfmpegArgs(squareCli(cell), info), matrixWindows());
+  const windows = matrixWindows();
+  if (!canCutSnippets()) {
+    const trims = windows.flatMap((w) => buildTrimArgs(squareCli(cell), info, w, state, "in.mp4", "out.mp4"));
+    return measurementKey(checksum, trims, windows);
+  }
+  // Every stretch of a sweep is the same length, so the first one's is all of theirs.
+  const args = buildFfmpegArgs(squareCli(cell), info, undefined, undefined, {
+    startVideoAtZero: true,
+    stretchSeconds: windows[0]?.seconds,
+  });
+  // Into the container the file's stretches are copied into (see AppState.cutContainer), so a square
+  // remembered over cuts ffmpeg could not write is measured again.
+  const cuts = windows.flatMap((w) => buildCutArgs(w, state, "in.mp4", `cut.${state.cutContainer}`));
+  return measurementKey(checksum, [...args, ...cuts], windows);
 }
 
 /**
@@ -523,6 +562,7 @@ function queueRetry(cell: MatrixCell, queue: ActiveQueue, ui: MatrixUi, repaint:
 
 /** Runs the squares that never produced a size, in place, keeping everything the sweep measured. */
 async function retryCells(cells: MatrixCell[], ui: MatrixUi): Promise<void> {
+  if (refuseUndecodableSource(ui.note)) return;
   const run = claimEncoder("Compare Quality", true, ui.note);
   if (!run) return;
   await encodeCells(run, cells, ui, false);
@@ -576,6 +616,20 @@ function sweepNote(progress: ReturnType<typeof matrixProgress>): string {
         (progress.failed ? `, ${progress.failed} failed` : "") +
         (progress.skipped ? `, ${progress.skipped} skipped` : "")
     : "";
+}
+
+/**
+ * The line under the bar once a sweep has encoded nothing at all. When every square failed with the
+ * same exit, what ffmpeg said is the only clue there is, and the general advice would point away from
+ * it: a file the core cannot decode fails every preset alike. Anything else (a crash, or squares that
+ * failed in different ways) keeps the advice.
+ */
+function nothingEncodedNote(cells: MatrixCell[]): string {
+  const errors = new Set(cells.filter((c) => c.status === "failed").map((c) => c.error));
+  const [error] = errors;
+  return errors.size === 1 && error?.startsWith("ffmpeg exited with code")
+    ? `No combination produced an encode: ${error}`
+    : "No combination produced an encode. Try faster presets or a shorter segment.";
 }
 
 /**
@@ -701,7 +755,7 @@ async function encodeCells(run: EncoderRun, queue: MatrixCell[], ui: MatrixUi, f
 
     const best = bestReductionCell(matrix.cells);
     if (!best) {
-      ui.note.textContent = "No combination produced an encode. Try faster presets or a shorter segment.";
+      ui.note.textContent = nothingEncodedNote(matrix.cells);
       ui.progress.style.display = "none";
       return;
     }
@@ -773,6 +827,8 @@ let selecting: EncoderRun | null = null;
  * outputs only loads into the window, which is over before a bar could say anything.
  */
 async function chooseMatrixCell(cell: MatrixCell, ui: MatrixUi): Promise<void> {
+  // A square still holding its outputs only loads into the window, which needs no encode.
+  if (!cell.blobs && refuseUndecodableSource(ui.note)) return;
   const run = claimEncoder("Compare Quality", false, ui.note);
   if (!run) return;
   const fill = cell.blobs ? null : startRunUi(ui, run);
@@ -903,12 +959,14 @@ function syncSegmentToMatrix(): void {
 }
 
 /**
- * The stretches a square was measured over, at the seconds its output actually came to.
+ * The stretches a square was measured over, at the seconds it was measured over.
  *
- * A trim lands a frame either side of the length asked for, so the stretches are stretched to what
- * this square's output measured, keeping both halves of its ratio on equal terms. Shared with the
- * A/B window below the grid, so the square and the card it opens report the same saving rather
- * than two numbers a fraction of a percent apart.
+ * Those are the stretches' own for every square measured now (see segmentRun's encodeWindows), and
+ * the factor below is 1. A square measured over the length its encode's file came to, as earlier
+ * builds measured one, which ran a frame or so past the stretches, has its stretches stretched to
+ * that, keeping both halves of its ratio on equal terms. Shared with the A/B window below the grid,
+ * so the square and the card it opens report the same saving rather than two numbers a fraction of a
+ * percent apart.
  */
 function matrixCellWindows(cell: MatrixCell): SampleWindow[] {
   const windows = matrixWindows();

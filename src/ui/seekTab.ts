@@ -6,7 +6,7 @@
 import { errorMessage } from "@brain-bbqs/utils";
 import { button, h, svgEl } from "@brain-bbqs/ui";
 import { badgeEl, dataTable, factGrid, fold, section, teachBox } from "../lib/dom";
-import { GOP_TEACH, gopRunNote, SEEK_TEST_INTRO } from "../lib/explainers";
+import { GOP_TEACH, gopRunNote, keyframesUnmarkedNote, SEEK_TEST_INTRO } from "../lib/explainers";
 import { FALLBACK_FPS, fmtMs, NO_VALUE } from "../lib/format";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { nearestKeyframeAtOrBefore } from "../lib/mp4boxParser";
@@ -65,8 +65,9 @@ export function gopRows(): FactRow[] {
   const range = gopRange(gop);
   return [
     { label: "Total Frames", value: state.samples.length.toLocaleString() },
-    { label: "Keyframes", value: state.gopLengths.length.toLocaleString() },
-    // A file with no GOPs has no average, shortest or longest one, rather than one of zero frames.
+    // A file with no GOPs has no keyframes to count, and no average, shortest or longest GOP, rather
+    // than none or one of zero frames: its keyframes are unmarked rather than absent.
+    { label: "Keyframes", value: range ? state.gopLengths.length.toLocaleString() : NO_VALUE },
     { label: "Avg GOP", value: range ? describeAvgGop(avgGop, fps) : NO_VALUE },
     { label: "Min / Max GOP", value: range ? `${range.min} / ${range.max} frames` : NO_VALUE },
   ];
@@ -87,6 +88,8 @@ export function renderGopStructure(panel: HTMLElement): void {
     const note = gopHistogramNote(gop.length);
     if (note) sec.append(h("div", "progress-label", note));
   }
+  // Where the histogram goes, what stands in for it: why every GOP figure is a dash.
+  if (!gop.length) sec.append(teachBox(keyframesUnmarkedNote(!state.originalUndecodable), "🔑"));
   // What a GOP is, under this file's own: the card leads with the measurement, like the others.
   sec.append(teachBox(GOP_TEACH, "🔑"));
 
@@ -151,10 +154,21 @@ async function runSeekingTest(
   // The slot is only ever this test's while the tabs are up (a load clears it as it starts), and a
   // failure left standing would sit over this run's results as if they had failed too.
   if (errorSlot) errorSlot.style.display = "none";
+  const showFailure = (reason: string): void => {
+    if (!errorSlot) return;
+    errorSlot.textContent = "Seeking test failed: " + reason;
+    errorSlot.style.display = "block";
+  };
   try {
     const mb = await ensureMediabunny();
     if (!current()) return;
     if (!state.videoTrack) throw new Error("No video track loaded");
+    // Known since the file loaded (see AppState.originalUndecodable): every decode would fail. The
+    // page already explains it, so it is said without being logged as an unexpected failure.
+    if (state.originalUndecodable) {
+      showFailure(state.originalUndecodable);
+      return;
+    }
     const sink = new mb.CanvasSink(state.videoTrack, { poolSize: 2 });
     const duration = state.duration ?? 0;
     const results: SeekResult[] = [];
@@ -175,10 +189,7 @@ async function runSeekingTest(
   } catch (err) {
     if (!current()) return;
     console.error("[encoding-helper] seeking test failed:", err);
-    if (errorSlot) {
-      errorSlot.textContent = "Seeking test failed: " + errorMessage(err);
-      errorSlot.style.display = "block";
-    }
+    showFailure(errorMessage(err));
   } finally {
     if (current()) {
       btn.disabled = false;

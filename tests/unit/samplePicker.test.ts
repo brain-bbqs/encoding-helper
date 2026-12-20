@@ -126,10 +126,44 @@ describe("samplePicker", () => {
     expect(picker().window()).toEqual({ startSeconds: 20, seconds: SAMPLE_SECONDS });
   });
 
-  it("takes the second asked for when the file has no keyframe before it", () => {
+  // Nothing before the first keyframe can be cut out by copy, and the A/B window's original side
+  // would show frames the encode never had.
+  it("moves the start up to the first keyframe when the second asked for comes before it", async () => {
     state.keyframeTimestampsSec = [30];
     sampledEncode.sampleStart = 10;
+    const p = picker();
+    expect(p.window().startSeconds).toBe(30);
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(30));
+  });
+
+  // An edit list starting part-way into a GOP puts that GOP's keyframe before zero, where nothing
+  // is shown, so a stretch cannot start on it either.
+  it("moves the start up to the first keyframe from zero when the only one before it comes before zero", async () => {
+    state.keyframeTimestampsSec = [-5, 30];
+    sampledEncode.sampleStart = 10;
+    const p = picker();
+    expect(p.window().startSeconds).toBe(30);
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(30));
+  });
+
+  it("takes the second asked for when the file has no keyframe a stretch can start on, nor frames to snap to", () => {
+    state.keyframeTimestampsSec = [-5];
+    sampledEncode.sampleStart = 10;
     expect(picker().window().startSeconds).toBe(10);
+  });
+
+  // Nothing to cut at, so the stretch is trimmed out of the whole video by its frames (see
+  // stretchStart): the preview and the run start on the frame on screen at the band's start.
+  it("starts on the frame on screen at the band's start where the file has no keyframe to cut at", async () => {
+    state.keyframeTimestampsSec = [-5];
+    state.frameTimesSec = Array.from({ length: 400 }, (_, i) => i * 0.25 - 0.1);
+    sampledEncode.sampleStart = 10.2;
+    const p = picker();
+    expect(p.window().startSeconds).toBe(41 * 0.25 - 0.1);
+    await vi.waitFor(() => expect(getCanvas).toHaveBeenCalledWith(41 * 0.25 - 0.1));
+    // A band at zero starts on the first frame shown, never on one before zero.
+    sampledEncode.sampleStart = 0;
+    expect(picker().window().startSeconds).toBe(0.25 - 0.1);
   });
 
   it("centres the window where the bare track was pressed", () => {
@@ -274,6 +308,19 @@ describe("samplePicker", () => {
     const p = picker();
     expect(p.note.textContent).toBe("No decoded frame to show for this file.");
     expect(ensureMediabunny).not.toHaveBeenCalled();
+  });
+
+  // Known at load (see fileLoading), so the picture is not asked for: the note says why there is none.
+  it("says why there is no picture for a video this browser cannot decode, without decoding", async () => {
+    state.originalUndecodable = "this browser cannot decode H.265 / HEVC";
+    const p = picker();
+    key(p.band, "ArrowRight");
+    await flush();
+
+    expect(p.note.textContent).toBe("No preview to scan: this browser cannot decode H.265 / HEVC.");
+    expect(ensureMediabunny).not.toHaveBeenCalled();
+    expect(getCanvas).not.toHaveBeenCalled();
+    expect(sampledEncode.sampleStart).toBe(1);
   });
 
   it("keeps the track usable when the browser will not decode the video", async () => {
