@@ -12,7 +12,7 @@
 import { h } from "@brain-bbqs/ui";
 import type { CanvasSink } from "mediabunny";
 import { ensureMediabunny } from "../lib/mediabunny";
-import { snapToKeyframe } from "../lib/mp4boxParser";
+import { stretchStart } from "../lib/mp4boxParser";
 import { clampWindowStart, fmtClock, rulerEdgeClass, rulerMarks, SAMPLE_SECONDS } from "../lib/sampleTimeline";
 import { sampledEncode, state } from "../lib/state";
 import type { SampleWindow } from "../lib/types";
@@ -74,10 +74,11 @@ export function samplePicker(): SamplePicker | null {
   wrap.append(trackPad);
 
   const start = (): number => clampWindowStart(sampledEncode.sampleStart, total, windowSeconds);
-  /** Where the encode actually begins: the cut is made at a keyframe, the one at or before the band's
-   * start, or the first one where the band starts ahead of it. The preview frame and the run use
+  /** Where the encode actually begins (see stretchStart): the keyframe the cut is made at, the one at
+   * or before the band's start or the first one where the band starts ahead of it, or, on a file with
+   * nothing to cut at, the frame on screen at the band's start. The preview frame and the run use
    * this; the band and its readout still show the unsnapped start. */
-  const snapped = (): number => snapToKeyframe(state.keyframeTimestampsSec, start());
+  const snapped = (): number => stretchStart(state, start());
 
   let sink: CanvasSink | null = null;
   // Bumped per requested frame, so a drag that outruns the decoder draws the frame it ended on

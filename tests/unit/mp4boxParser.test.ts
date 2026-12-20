@@ -1,18 +1,29 @@
-import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry } from "mp4box";
+import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry, MP4BoxTrak } from "mp4box";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkedSource } from "../../src/lib/chunkedSource";
 import {
+  canCutStretches,
+  chooseVideoTrack,
   declaresConstantBitrate,
+  defaultAudioTrackId,
   detectFaststart,
   extractBoxTree,
   extractDeclaredBitrate,
   extractSampleAnalysis,
   firstKeyframeFromZero,
+  framesDecodedFrom,
+  indexAtOrBefore,
+  nalLayout,
   nearestKeyframeAtOrBefore,
   parseWithMp4Box,
+  sampleEntryCodec,
   snapToKeyframe,
+  stretchStart,
+  trackNumber,
+  withoutKeyframes,
 } from "../../src/lib/mp4boxParser";
-import type { BoxNode } from "../../src/lib/types";
+import type { BoxNode, SampleAnalysis } from "../../src/lib/types";
+import { box, esds } from "../fixtures/mp4Writer";
 import { capArguments } from "./helpers/arguments";
 
 // The parser drives mp4box rather than implementing it, so the file object it is handed is a stub:
@@ -50,6 +61,36 @@ describe("nearestKeyframeAtOrBefore", () => {
   });
 });
 
+describe("indexAtOrBefore", () => {
+  const times = [-0.5, 0, 2, 4.5, 10];
+
+  it("is the index of the last entry at or before t", () => {
+    expect(indexAtOrBefore(times, 4.5)).toBe(3);
+    expect(indexAtOrBefore(times, 4.4)).toBe(2);
+    expect(indexAtOrBefore(times, 0)).toBe(1);
+    expect(indexAtOrBefore(times, 1000)).toBe(4);
+  });
+
+  it("is -1 before the first entry, and for no entries at all", () => {
+    expect(indexAtOrBefore(times, -1)).toBe(-1);
+    expect(indexAtOrBefore([], 5)).toBe(-1);
+  });
+
+  // Halved each step rather than walked: a long recording has a frame list of millions.
+  it("finds an entry in a long list in a few dozen reads rather than one per entry", () => {
+    const long = Array.from({ length: 1_000_000 }, (_, i) => i / 30);
+    let reads = 0;
+    const counted = new Proxy(long, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    expect(indexAtOrBefore(counted, 600_000.5 / 30)).toBe(600_000);
+    expect(reads).toBeLessThan(25);
+  });
+});
+
 describe("snapToKeyframe", () => {
   it("snaps back to the keyframe at or before the second asked for", () => {
     expect(snapToKeyframe([0, 2, 4.5, 10], 3.9)).toBe(2);
@@ -72,6 +113,172 @@ describe("snapToKeyframe", () => {
   it("takes the second asked for when no keyframe is at or after zero", () => {
     expect(snapToKeyframe([], 5)).toBe(5);
     expect(snapToKeyframe([-1.3], 3)).toBe(3);
+  });
+});
+
+// The one rule the run and the sample picker's preview start a stretch by, so the frame shown under
+// the band is the frame the encode starts on.
+describe("stretchStart", () => {
+  const timeline = (keyframeTimestampsSec: number[], frameTimesSec: number[] = []) => ({
+    keyframeTimestampsSec,
+    frameTimesSec,
+  });
+
+  it("starts a stretch on a keyframe where the file has one at or after zero to cut at", () => {
+    const keyed = timeline([0, 2, 4], [0, 1, 2, 3, 4]);
+    expect(canCutStretches(keyed)).toBe(true);
+    expect(stretchStart(keyed, 3.5)).toBe(2);
+  });
+
+  // Nothing to cut at: the stretch is trimmed out of the whole video, frame for frame, so it starts
+  // on the frame on screen at the second asked for.
+  it("starts a stretch on the frame on screen at its start where nothing can be cut", () => {
+    const frames = Array.from({ length: 90 }, (_, i) => i / 30);
+    for (const keyframes of [[], [-1.3]]) {
+      expect(canCutStretches(timeline(keyframes))).toBe(false);
+      expect(stretchStart(timeline(keyframes, frames), 1.01)).toBe(30 / 30);
+      expect(stretchStart(timeline(keyframes, frames), 1.5)).toBe(45 / 30);
+    }
+  });
+
+  // A copy trimmed part-way into a GOP keeps the frames before its edit, shown before zero, where no
+  // stretch can start: one asked for at zero starts on the first frame shown.
+  it("never starts a stretch on a frame before zero", () => {
+    const frames = [-0.1, -0.05, 0.02, 0.07];
+    expect(stretchStart(timeline([], frames), 0)).toBe(0.02);
+    expect(stretchStart(timeline([], frames), 0.05)).toBe(0.02);
+  });
+
+  it("starts where asked with no frame list to snap to", () => {
+    expect(stretchStart(timeline([]), 1.234)).toBe(1.234);
+  });
+});
+
+describe("framesDecodedFrom", () => {
+  /** Frames in decode order shown at `shown` (thirtieths of a second), as an open GOP's I-frame and
+   * its B-frames have them: the I-frame shown third, two leading frames decoded after it. */
+  const samples = (shown: number[]) => shown.map((s) => ({ size: 1, ctsSec: s / 30, is_sync: false }));
+
+  it("is every frame's time, in the order they are shown, from a clean start", () => {
+    expect(framesDecodedFrom(samples([0, 3, 1, 2, 6, 4, 5]), { index: 0, open: false })).toEqual(
+      [0, 1, 2, 3, 4, 5, 6].map((s) => s / 30),
+    );
+  });
+
+  // A recording that began part-way into a GOP decodes nothing before the first frame it can start on.
+  it("leaves out every frame decoded before the start", () => {
+    expect(framesDecodedFrom(samples([3, 1, 2, 6, 4, 5]), { index: 3, open: false })).toEqual(
+      [4, 5, 6].map((s) => s / 30),
+    );
+  });
+
+  // An open GOP's I-frame: the frames decoded after it but shown before it refer to frames the
+  // decoder never had, and it leaves them out; those shown after it stay.
+  it("leaves out an open start's leading frames", () => {
+    expect(framesDecodedFrom(samples([2, 0, 1, 5, 3, 4]), { index: 0, open: true })).toEqual(
+      [2, 3, 4, 5].map((s) => s / 30),
+    );
+    // A clean start, an IDR with leading pictures that need nothing before it, keeps them.
+    expect(framesDecodedFrom(samples([2, 0, 1, 5, 3, 4]), { index: 0, open: false })).toHaveLength(6);
+  });
+
+  // Two frames at one time cannot be told apart by it, so no stretch can be placed among them.
+  it("gives no frames at all where two share a time", () => {
+    expect(framesDecodedFrom(samples([0, 1, 1, 2]), { index: 0, open: false })).toEqual([]);
+  });
+
+  it("gives none for a start past the last frame", () => {
+    expect(framesDecodedFrom(samples([0, 1]), { index: 2, open: true })).toEqual([]);
+  });
+});
+
+describe("withoutKeyframes", () => {
+  it("empties the keyframe table, its seek times and GOPs, and marks no frame a keyframe", () => {
+    const analysis: SampleAnalysis = {
+      samples: [
+        { size: 1, ctsSec: 0, is_sync: true },
+        { size: 1, ctsSec: 1 / 30, is_sync: true },
+      ],
+      gopLengths: [1, 1],
+      hasBFrames: false,
+      keyframeTimestampsSec: [0, 1 / 30],
+      keyframeSeekTimesSec: [0, 1 / 30],
+      decodeLagSec: 0,
+      unreadableFromSec: null,
+      frameTimesSec: [0, 1 / 30],
+      rawShiftSec: null,
+    };
+    expect(withoutKeyframes(analysis)).toEqual({
+      ...analysis,
+      samples: [
+        { size: 1, ctsSec: 0, is_sync: false },
+        { size: 1, ctsSec: 1 / 30, is_sync: false },
+      ],
+      gopLengths: [],
+      keyframeTimestampsSec: [],
+      keyframeSeekTimesSec: [],
+    });
+    // The analysis it was handed is left as it was.
+    expect(analysis.gopLengths).toEqual([1, 1]);
+  });
+});
+
+describe("nalLayout", () => {
+  /** A file whose track 1 has the sample entry `entry`. */
+  const fileWith = (entry: unknown): ISOFile =>
+    ({
+      moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stsd: { entries: [entry] } } } } }] },
+    }) as never;
+
+  it("reads how an H.264 or HEVC track packs its NAL units", () => {
+    expect(nalLayout(fileWith({ type: "avc1", avcC: { lengthSizeMinusOne: 3 } }), 1)).toEqual({
+      codec: "avc",
+      lengthSize: 4,
+    });
+    expect(nalLayout(fileWith({ type: "avc3", avcC: { lengthSizeMinusOne: 1 } }), 1)).toEqual({
+      codec: "avc",
+      lengthSize: 2,
+    });
+    expect(nalLayout(fileWith({ type: "hvc1", hvcC: { lengthSizeMinusOne: 3 } }), 1)).toEqual({
+      codec: "hevc",
+      lengthSize: 4,
+    });
+    expect(nalLayout(fileWith({ type: "hev1", hvcC: { lengthSizeMinusOne: 0 } }), 1)).toEqual({
+      codec: "hevc",
+      lengthSize: 1,
+    });
+  });
+
+  it("has none to give for another codec, a track it cannot find, or a moov it never read", () => {
+    expect(nalLayout(fileWith({ type: "av01" }), 1)).toBeNull();
+    expect(nalLayout(fileWith({ type: "avc1" }), 1)).toBeNull();
+    expect(nalLayout(fileWith({ type: "avc1", avcC: { lengthSizeMinusOne: 3 } }), 2)).toBeNull();
+    expect(nalLayout({} as ISOFile, 1)).toBeNull();
+  });
+});
+
+// The audio ffmpeg copies when it picks by itself, which is what a cut stretch carries: the track the
+// file says to play, by the "enabled" flag of its header, or the first where none says so.
+describe("defaultAudioTrackId", () => {
+  const trak = (id: number, handler: string, flags: number) => ({
+    tkhd: { track_id: id, flags },
+    mdia: { hdlr: { handler } },
+  });
+  const fileOf = (...traks: unknown[]): ISOFile => ({ moov: { traks } }) as never;
+
+  it("is the audio track the file marks to play", () => {
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "soun", 3), trak(3, "soun", 2)))).toBe(2);
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "soun", 2), trak(3, "soun", 3)))).toBe(3);
+  });
+
+  it("is the first audio track where none is marked, and none without audio", () => {
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(4, "soun", 0), trak(5, "soun", 0)))).toBe(4);
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "text", 3)))).toBeNull();
+    expect(defaultAudioTrackId({} as ISOFile)).toBeNull();
+    expect(defaultAudioTrackId(fileOf({}, trak(6, "soun", 1)))).toBe(6);
+    // A header that states no flags marks nothing; one mp4box could not read names no track.
+    expect(defaultAudioTrackId(fileOf({ tkhd: { track_id: 7 }, mdia: { hdlr: { handler: "soun" } } }))).toBe(7);
+    expect(defaultAudioTrackId(fileOf({ mdia: { hdlr: { handler: "soun" } } }))).toBeNull();
   });
 });
 
@@ -165,13 +372,18 @@ function source(size: number): ChunkedSource {
   } as unknown as ChunkedSource;
 }
 
-/** The parts of mp4box's file object parseWithMp4Box drives, recording what it was fed. */
-function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number } {
+/** The parts of mp4box's file object parseWithMp4Box drives, recording what it was fed and the tracks
+ * it built a sample list for. */
+function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number; listed: MP4BoxTrak[] } {
   const file = {
     appended: [] as number[],
     flushed: 0,
+    listed: [] as MP4BoxTrak[],
     onReady: undefined,
     onError: undefined,
+    buildTrakSampleLists(trak: MP4BoxTrak) {
+      file.listed.push(trak);
+    },
     appendBuffer(buf: ArrayBuffer & { fileStart: number }) {
       file.appended.push(buf.fileStart);
       file.onReady?.({ videoTracks: [{ id: 1, timescale: 600 }] } as MP4BoxInfo);
@@ -180,7 +392,7 @@ function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number } {
     flush() {
       file.flushed++;
     },
-  } as unknown as ISOFile & { appended: number[]; flushed: number };
+  } as unknown as ISOFile & { appended: number[]; flushed: number; listed: MP4BoxTrak[] };
   return file;
 }
 
@@ -241,6 +453,221 @@ describe("parseWithMp4Box", () => {
 
     await expect(parseWithMp4Box(empty)).rejects.toThrow("moov box not found");
     expect(file.appended).toEqual([]);
+  });
+
+  // mp4box makes an object of every sample in a track's table as it reads the moov, and a MOV's PCM
+  // track has one per instant of sound (half a gigabyte for a minute of 44.1 kHz stereo), which
+  // nothing in the app reads.
+  it("has mp4box build sample lists for every track but the audio ones", async () => {
+    const file = stubMp4BoxFile();
+    const trak = (handler: string) => ({ mdia: { hdlr: { handler } } }) as MP4BoxTrak;
+    const [video, audio, text] = [trak("vide"), trak("soun"), trak("text")];
+    file.appendBuffer = () => {
+      for (const t of [video, audio, text]) file.buildTrakSampleLists(t);
+      file.onReady?.({ videoTracks: [] } as unknown as MP4BoxInfo);
+      return undefined;
+    };
+    createFile.mockReturnValue(file);
+
+    await parseWithMp4Box(source(1024));
+
+    expect(file.listed).toEqual([video, text]);
+    expect(audio).toMatchObject({ samples: [], samples_duration: 0, samples_size: 0 });
+  });
+});
+
+// The track the tabs read is chosen as ffmpeg chooses the one it copies and encodes; this is the part
+// a stub can reach (see tests/unit/videoTracks.test.ts for real files).
+describe("chooseVideoTrack", () => {
+  interface TrakOptions {
+    /** Its ticks a second, or none. */
+    timescale?: number | null;
+    /** How many samples mp4box listed for it. */
+    samples?: number;
+    /** Its header's flags: 1 marks it to be played. */
+    flags?: number;
+    /** Its sample entry, as mp4box keeps it. */
+    entry?: unknown;
+  }
+  /** A track: its id, what its handler says it holds, and the rest as `o` gives it. */
+  const trak = (id: number, handler: string, o: TrakOptions = {}) => {
+    const { timescale = 600, samples = 1, flags = 3, entry } = o;
+    return {
+      tkhd: { track_id: id, flags },
+      mdia: {
+        hdlr: { handler },
+        ...(timescale == null ? {} : { mdhd: { timescale } }),
+        ...(entry ? { minf: { stbl: { stsd: { entries: [entry] } } } } : {}),
+      },
+      samples: Array.from({ length: samples }, () => ({})),
+    };
+  };
+  const fileOf = (...traks: unknown[]): ISOFile => ({ moov: { traks } }) as never;
+  const info = (...ids: number[]): MP4BoxInfo => ({ videoTracks: ids.map((id) => ({ id, timescale: 600 })) });
+  /** A sample entry mp4box parses, which it reads the picture's size off. */
+  const parsed = (width: number, height: number) => ({ type: "avc1", width, height });
+  /** One it does not, which it keeps the bytes of: the size is 16 bytes in (see MP4BoxSampleEntry.data). */
+  const unparsed = (width: number, height: number) => {
+    const data = new Uint8Array(70);
+    new DataView(data.buffer).setUint16(16, width);
+    new DataView(data.buffer).setUint16(18, height);
+    return { type: "jpeg", data };
+  };
+
+  it("passes over a video track with no samples, or no timescale to read them by", () => {
+    const file = fileOf(trak(1, "vide", { samples: 0 }), trak(2, "vide", { timescale: null }), trak(3, "vide"));
+    expect(chooseVideoTrack(file, info())).toEqual({ id: 3, timescale: 600, listed: false, number: 3 });
+  });
+
+  // A timecode track has samples too, which ffmpeg -timecode writes into a MOV ahead of none.
+  it("counts only the video tracks in the place it gives mediabunny", () => {
+    const file = fileOf(trak(1, "tmcd"), trak(2, "soun"), trak(3, "vide", { timescale: 1000 }));
+    expect(chooseVideoTrack(file, info())).toEqual({ id: 3, timescale: 1000, listed: false, number: 1 });
+  });
+
+  // A track mp4box lists is one it read the moov for; with that moov out of reach there is nothing to
+  // check it against, and no place among the moov's tracks to give.
+  it("takes the track mp4box lists where the moov is not at hand", () => {
+    expect(chooseVideoTrack({} as ISOFile, info(1))).toEqual({ id: 1, timescale: 600, listed: true, number: null });
+    expect(chooseVideoTrack({} as ISOFile, info(2, 1))).toMatchObject({ id: 2 });
+  });
+
+  // ffmpeg scores each video track by its picture's area, and 5,000,000 more where the file marks it to
+  // be played, and takes the highest.
+  it("is the larger picture of two tracks marked alike", () => {
+    const sizes = [parsed(320, 240), parsed(640, 480)];
+    const marked = fileOf(...sizes.map((entry, i) => trak(i + 1, "vide", { entry })));
+    expect(chooseVideoTrack(marked, info(1, 2))).toMatchObject({ id: 2, listed: true, number: 2 });
+    const unmarked = fileOf(...sizes.map((entry, i) => trak(i + 1, "vide", { entry, flags: 2 })));
+    expect(chooseVideoTrack(unmarked, info(1, 2))).toMatchObject({ id: 2 });
+    // The size of an entry mp4box keeps the bytes of is read off them.
+    const kept = fileOf(trak(1, "vide", { entry: unparsed(640, 480) }), trak(2, "vide", { entry: parsed(320, 240) }));
+    expect(chooseVideoTrack(kept, info(2))).toMatchObject({ id: 1, listed: false });
+  });
+
+  it("is the track the file marks to be played, unless another's picture is millions of pixels larger", () => {
+    const small = { entry: parsed(160, 120) };
+    const marked = (entry: unknown) => fileOf(trak(1, "vide", small), trak(2, "vide", { entry, flags: 2 }));
+    // 1920 by 1080 is 2,073,600 pixels, short of what marking the small one adds to it.
+    expect(chooseVideoTrack(marked(unparsed(1920, 1080)), info(1))).toMatchObject({ id: 1 });
+    // 3840 by 2160 is 8,294,400, past 160 by 120 and the 5,000,000 marking it adds.
+    expect(chooseVideoTrack(marked(unparsed(3840, 2160)), info(1))).toMatchObject({ id: 2 });
+  });
+
+  // ffmpeg keeps the first it scored highest, in the order the moov holds the tracks, whichever of them
+  // mp4box lists.
+  it("is the first in the moov of tracks marked alike and alike in size", () => {
+    const file = fileOf(trak(1, "vide", { entry: unparsed(64, 64) }), trak(2, "vide", { entry: parsed(64, 64) }));
+    expect(chooseVideoTrack(file, info(2))).toEqual({ id: 1, timescale: 600, listed: false, number: 1 });
+    // A picture whose size is not read counts as none.
+    const unread = fileOf(trak(1, "vide", { entry: { type: "jpeg", data: new Uint8Array(19) } }), trak(2, "vide"));
+    expect(chooseVideoTrack(unread, info(2))).toMatchObject({ id: 1 });
+    expect(chooseVideoTrack(fileOf(trak(1, "vide"), trak(2, "vide", { entry: parsed(1, 1) })), info())).toMatchObject({
+      id: 2,
+    });
+  });
+
+  // As defaultAudioTrackId reads it: a header that states no flags marks nothing.
+  it("reads a header that states no flags as not marking the track to be played", () => {
+    const unflagged = { ...trak(1, "vide"), tkhd: { track_id: 1 } };
+    expect(chooseVideoTrack(fileOf(unflagged, trak(2, "vide")), info())).toMatchObject({ id: 2 });
+    expect(chooseVideoTrack(fileOf(unflagged, trak(2, "vide", { flags: 0 })), info())).toMatchObject({ id: 1 });
+  });
+
+  it("is none where there is no video track, or the only one is another's chapters", () => {
+    expect(chooseVideoTrack(fileOf(trak(1, "soun")), info())).toBeNull();
+    const chapters = { ...trak(1, "soun"), tref: { boxes: [{ type: "chap", track_ids: [2] }] } };
+    expect(chooseVideoTrack(fileOf(chapters, trak(2, "vide")), info(2))).toBeNull();
+    // A reference of another kind leaves the track alone.
+    const hint = { ...trak(1, "soun"), tref: { boxes: [{ type: "hint", track_ids: [2] }, { type: "chap" }] } };
+    expect(chooseVideoTrack(fileOf(hint, trak(2, "vide")), info(2))).toMatchObject({ id: 2 });
+  });
+});
+
+// mediabunny numbers a file's tracks of each kind from 1, in the moov's order, and the load finds the
+// tracks it chose among mediabunny's by that number.
+describe("trackNumber", () => {
+  const trak = (id: number, handler: string) => ({ tkhd: { track_id: id }, mdia: { hdlr: { handler } } });
+  const file = { moov: { traks: [trak(1, "soun"), trak(2, "vide"), trak(3, "soun"), trak(4, "tmcd")] } } as never;
+
+  it("is the track's place among the file's tracks of its kind", () => {
+    expect([1, 2, 3, 4].map((id) => trackNumber(file, id))).toEqual([1, 1, 2, 1]);
+  });
+
+  it("is none for a track the file does not hold", () => {
+    expect(trackNumber(file, 5)).toBeNull();
+    expect(trackNumber({} as ISOFile, 1)).toBeNull();
+  });
+});
+
+describe("sampleEntryCodec", () => {
+  /** A file whose track 1 has the sample entry `entry`. */
+  const fileWith = (entry: unknown): ISOFile =>
+    ({
+      moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stsd: { entries: [entry] } } } } }] },
+    }) as never;
+
+  /** What mp4box keeps of an mp4v entry it does not parse: the picture's 70 bytes of fields, then
+   * the boxes after them. */
+  const mp4v = (...boxes: Uint8Array[]): MP4BoxSampleEntry =>
+    ({
+      type: "mp4v",
+      data: Uint8Array.from([...new Array<number>(70).fill(0), ...boxes.flatMap((b) => [...b])]),
+    }) as never;
+
+  /** The esds box whose body, past its version and flags, is `body`. */
+  const esdsOf = (body: number[]): Uint8Array => box("esds", [0, 0, 0, 0, ...body]);
+
+  it("is the entry's own code for any entry but mp4v", () => {
+    expect(sampleEntryCodec(fileWith({ type: "jpeg", data: new Uint8Array(70) }), 1)).toBe("jpeg");
+    expect(sampleEntryCodec(fileWith({ type: "hvc1" }), 1)).toBe("hvc1");
+  });
+
+  it("reads an mp4v entry's objectTypeIndication past whatever its descriptor carries", () => {
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x6c))), 1)).toBe("mp4v.6c");
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x20, { flags: 0xe0 }))), 1)).toBe("mp4v.20");
+    expect(sampleEntryCodec(fileWith(mp4v(esds(0x6a, { flags: 0x40, lengthBytes: 4 }))), 1)).toBe("mp4v.6a");
+    // Another box ahead of it, as QuickTime puts its pixel aspect.
+    expect(sampleEntryCodec(fileWith(mp4v(box("pasp", new Array<number>(8).fill(1)), esds(0x61))), 1)).toBe("mp4v.61");
+  });
+
+  // Each of these would read as the codec it names past the one thing wrong with it.
+  it("is mp4v alone where the entry names no objectTypeIndication it can read", () => {
+    expect(sampleEntryCodec(fileWith({ type: "mp4v" }), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v()), 1)).toBe("mp4v");
+    // A box claiming less than its own header, ahead of a whole esds.
+    expect(sampleEntryCodec(fileWith(mp4v(Uint8Array.from([0, 0, 0, 4]), esds(0x20))), 1)).toBe("mp4v");
+    expect(sampleEntryCodec(fileWith(mp4v(Uint8Array.from([0, 0, 0, 1, 0x70, 0x61, 0x73, 0x70]), esds(0x20))), 1)).toBe(
+      "mp4v",
+    );
+    // An esds claiming a byte more than there is.
+    const long = esds(0x20);
+    long[3]++;
+    expect(sampleEntryCodec(fileWith(mp4v(long)), 1)).toBe("mp4v");
+    // A length running past the four bytes the format allows it, ahead of a whole ES descriptor.
+    const es = [0, 1, 0, 0x04, 13, 0x20, 0x11, ...new Array<number>(11).fill(0)];
+    expect(sampleEntryCodec(fileWith(mp4v(esdsOf([0x03, 0x80, 0x80, 0x80, 0x80, es.length, ...es]))), 1)).toBe("mp4v");
+    // A first descriptor that is not an ES descriptor, its fields as one's.
+    expect(sampleEntryCodec(fileWith(mp4v(esdsOf([0x05, es.length, ...es]))), 1)).toBe("mp4v");
+    // A decoder configuration that is not where the ES descriptor's fields end.
+    expect(sampleEntryCodec(fileWith(mp4v(esdsOf([0x03, 3, 0, 1, 0, 0x05, 1, 0]))), 1)).toBe("mp4v");
+    // Cut short part-way through the descriptors.
+    for (const body of [
+      [],
+      [0x03, 3, 0, 1],
+      [0x03, 21, 0, 1, 0, 0x04],
+      [0x03, 21, 0, 1, 0x40],
+      [0x03, 5, 0, 1, 0, 0x04, 0],
+      [0x03, 0x80],
+    ]) {
+      expect(sampleEntryCodec(fileWith(mp4v(esdsOf(body))), 1)).toBe("mp4v");
+    }
+  });
+
+  it("is none for a track with no sample entry, or none the file holds", () => {
+    expect(sampleEntryCodec(fileWith(undefined), 1)).toBeNull();
+    expect(sampleEntryCodec(fileWith({ type: "jpeg" }), 2)).toBeNull();
+    expect(sampleEntryCodec({} as ISOFile, 1)).toBeNull();
   });
 });
 
@@ -369,6 +796,70 @@ describe("extractSampleAnalysis", () => {
     expect(() => extractSampleAnalysis(fileOfSamples([]), 1, 600)).toThrow("No samples found");
   });
 
+  // What ffmpeg decodes reading the file with its edit list ignored, from a frame it can start on.
+  it("lists every frame's time in the order they are shown", () => {
+    const reordered = frames(4, 4).map((s, i) => ({ ...s, cts: [20, 80, 40, 60][i] }));
+    expect(extractSampleAnalysis(fileOfSamples(reordered), 1, 600).frameTimesSec).toEqual(
+      [20, 40, 60, 80].map((t) => t / 600),
+    );
+  });
+
+  describe("with a sync sample table numbered from 0", () => {
+    /** 90 frames at 30 fps whose stss holds `numbers`, and the sync flags mp4box gives them, which
+     * counts the table from 1 whatever its first entry is. */
+    function stssFile(numbers: number[]): ISOFile {
+      const entries = frames(90, 1).map((s, i) => ({ ...s, is_sync: numbers.includes(i + 1) }));
+      return {
+        getTrackSamplesInfo: () => entries,
+        moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stss: { sample_numbers: numbers } } } } }] },
+      } as unknown as ISOFile;
+    }
+
+    // ffmpeg's own reading (mov.c's key_off): a table whose first entry is 0 counts from 0.
+    it("takes its entries as counting from 0, as ffmpeg does", () => {
+      const analysis = extractSampleAnalysis(stssFile([0, 30, 60]), 1, 600);
+      expect(analysis.keyframeTimestampsSec).toEqual([0, 600 / 600, 1200 / 600]);
+      expect(analysis.gopLengths).toEqual([30, 30, 30]);
+      expect(analysis.samples.filter((s) => s.is_sync)).toHaveLength(3);
+    });
+
+    it("leaves a table counting from 1, or an empty one, as mp4box reads it", () => {
+      expect(extractSampleAnalysis(stssFile([1, 31, 61]), 1, 600).keyframeTimestampsSec).toEqual([0, 1, 2]);
+      expect(extractSampleAnalysis(stssFile([]), 1, 600).keyframeTimestampsSec).toEqual([]);
+    });
+  });
+
+  // mp4box keeps an `stps` box it does not parse as its bytes: the version and flags, the count, then
+  // the entries, which count samples from 1. ffmpeg's open-GOP MPEG-2 in a MOV lists its GOPs' I-frames
+  // there and no other keyframe but the first in its stss.
+  describe("with a partial sync sample table", () => {
+    /** 90 frames at 30 fps, the first alone a keyframe as mp4box reads them, beside an stps box whose
+     * bytes are `words`, four to a word. */
+    function stpsFile(words: number[], cut = 0): ISOFile {
+      const entries = frames(90, 90);
+      const bytes = new Uint8Array(words.length * 4);
+      words.forEach((w, i) => new DataView(bytes.buffer).setUint32(i * 4, w));
+      const stps = { data: bytes.subarray(0, bytes.length - cut) };
+      return {
+        getTrackSamplesInfo: () => entries,
+        moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stps } } } }] },
+      } as unknown as ISOFile;
+    }
+
+    it("counts its entries as keyframes too, as ffmpeg does", () => {
+      const analysis = extractSampleAnalysis(stpsFile([0, 2, 31, 61]), 1, 600);
+      expect(analysis.keyframeTimestampsSec).toEqual([0, 1, 2]);
+      expect(analysis.gopLengths).toEqual([30, 30, 30]);
+    });
+
+    // A count past its entries reads the entries there are; a box too short for a count, none.
+    it("reads no further than its bytes go", () => {
+      expect(extractSampleAnalysis(stpsFile([0, 5, 31]), 1, 600).keyframeTimestampsSec).toEqual([0, 1]);
+      expect(extractSampleAnalysis(stpsFile([0, 1, 31], 1), 1, 600).keyframeTimestampsSec).toEqual([0]);
+      expect(extractSampleAnalysis(stpsFile([0], 1), 1, 600).keyframeTimestampsSec).toEqual([0]);
+    });
+  });
+
   // ffmpeg's seek goes by decode times, and a file without an edit list keeps its own: a fragmented
   // one's first fragment can be anywhere, here 100 s in, with each frame shown a frame after it is
   // decoded.
@@ -483,26 +974,48 @@ describe("extractSampleAnalysis", () => {
       };
     }
 
+    /** How editedFile writes the file beyond its lists. */
+    interface EditedFileOptions {
+      /** Leaves the moov's own sample table empty, as a fragmented file whose frames are all in its
+       * fragments has it; otherwise the moov's time-to-sample table counts the frames. */
+      fragmented?: boolean;
+      /** The movie's ticks per second, which the lists' lengths are counted in: 1000 unless given. */
+      movieTimescale?: number;
+      /** How long after it is decoded every frame is shown, in the track's ticks: two frames, as x264
+       * writes B-frames, unless given; less than none for a file decoding its frames after they are
+       * shown, as negative composition offsets have it. */
+      compositionTicks?: number;
+    }
+
     /**
      * 270 frames of video at 30 fps in a track timed in 15360ths of a second, with a keyframe every
      * 90 and every composition time two frames on from its decode time, the way x264 writes B-frames;
      * `edits` is the track's edit list (none when null) under a movie timed in 1000ths of a second.
-     * A second track, the audio, carries `audioEdits`.
+     * A second track, the audio, carries `audioEdits`. `options` change the file as they say.
      */
-    function editedFile(edits: MP4BoxEditListEntry[] | null, audioEdits: MP4BoxEditListEntry[] = []): ISOFile {
+    function editedFile(
+      edits: MP4BoxEditListEntry[] | null,
+      audioEdits: MP4BoxEditListEntry[] = [],
+      options: EditedFileOptions = {},
+    ): ISOFile {
       const samples = Array.from({ length: 270 }, (_, i) => ({
         size: 1000,
-        cts: i * 512 + 1024,
+        cts: i * 512 + (options.compositionTicks ?? 1024),
         dts: i * 512,
         is_sync: i % 90 === 0,
       }));
+      const stbl = { stts: { sample_counts: options.fragmented ? [] : [samples.length] } };
       return {
         getTrackSamplesInfo: () => samples,
         moov: {
-          mvhd: { timescale: 1000 },
+          mvhd: { timescale: options.movieTimescale ?? 1000 },
           traks: [
             { tkhd: { track_id: 2 }, edts: { elst: { entries: audioEdits } } },
-            { tkhd: { track_id: 1 }, ...(edits ? { edts: { elst: { entries: edits } } } : {}) },
+            {
+              tkhd: { track_id: 1 },
+              ...(edits ? { edts: { elst: { entries: edits } } } : {}),
+              mdia: { minf: { stbl } },
+            },
           ],
         },
       } as unknown as ISOFile;
@@ -557,6 +1070,16 @@ describe("extractSampleAnalysis", () => {
 
     // The way `ffmpeg -ss 1.3 -i in.mp4 -c copy` trims a file: the edit starts 1.3 s into a GOP, so
     // the keyframe that GOP is decoded from comes before zero, which a seek still has to start at.
+    // ffmpeg is told to read the file without its edit list, so it decodes the frames before the
+    // edit too, and they are counted.
+    it("lists the frames an edit starting part-way into a GOP puts before zero", () => {
+      const frameTimes = extractSampleAnalysis(editedFile([edit(7700, 20992)]), 1, 15360).frameTimesSec;
+      expect(frameTimes).toHaveLength(270);
+      expect(frameTimes[0]).toBe(-1.3);
+      expect(frameTimes[38]).toBe(-512 / 15360);
+      expect(frameTimes[39]).toBe(0);
+    });
+
     it("keeps the keyframes an edit starting part-way into a GOP puts before zero", () => {
       expect(keyframes(editedFile([edit(7700, 20992)]))).toEqual([-1.3, 1.7, 4.7]);
     });
@@ -609,6 +1132,16 @@ describe("extractSampleAnalysis", () => {
       expect(keyframes(file)).toEqual(RAW);
     });
 
+    // ffmpeg's playing of such a list empties the file's index; read with the list ignored, every frame
+    // is where mp4box puts it.
+    it("cuts a file with no timescale to place its edits by with the list ignored", () => {
+      const file = editedFile([edit(100, -1), edit(9000, 1024)]);
+      delete file.moov!.mvhd;
+      const analysis = extractSampleAnalysis(file, 1, 15360);
+      expect(analysis.rawShiftSec).toBe(0);
+      expect(analysis.keyframeSeekTimesSec).toEqual([0, 3, 6]);
+    });
+
     describe("the times ffmpeg's seek finds the keyframes by", () => {
       const seekTimes = (file: ISOFile): number[] => extractSampleAnalysis(file, 1, 15360).keyframeSeekTimesSec;
 
@@ -631,6 +1164,129 @@ describe("extractSampleAnalysis", () => {
 
       it("are held back by the length of an empty edit ahead of the list's first frame", () => {
         expect(seekTimes(editedFile([edit(100, -1), edit(9000, 1024)]))).toEqual([0.1, 3.1, 6.1]);
+      });
+    });
+
+    // ffmpeg plays the list of a file whose moov holds its frames: empty edits hold the video back,
+    // then each edit shows its part of the media, cut to its length, at rate 1. Where that is not what
+    // mediabunny shows, the cuts read the file with the list ignored, every frame at its own time on
+    // the file's raw clock, and seek on that clock: mediabunny's moved by the edit it reads (see
+    // SampleAnalysis.rawShiftSec).
+    describe("the clock a cut reads the file by", () => {
+      const analysisOf = (file: ISOFile): SampleAnalysis => extractSampleAnalysis(file, 1, 15360);
+      /** Where the cut's seek finds the keyframes, and how far its clock runs ahead of mediabunny's. */
+      const clockOf = (file: ISOFile): [number[], number | null] => {
+        const analysis = analysisOf(file);
+        return [analysis.keyframeSeekTimesSec, analysis.rawShiftSec];
+      };
+
+      // Empty edits, of any length and however many, and then one edit from some frame on, running
+      // past the last one at rate 1: what x264 writes, and how `ffmpeg -ss … -c copy` trims a file.
+      it("is ffmpeg's own under a list it reads as mediabunny does", () => {
+        expect(clockOf(editedFile(null))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(9000, 1024)]))).toEqual([[0, 3, 6], null]);
+        // From the media's start, as ffmpeg writes the list of an encode without B-frames; the frames
+        // are shown from 1024 ticks on, so the edit runs a little past 9 s to reach the last one.
+        expect(clockOf(editedFile([edit(9100, 0)]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(33, -1), edit(9000, 1024)]))).toEqual([
+          [507 / 15360, 46587 / 15360, 92667 / 15360],
+          null,
+        ]);
+        expect(clockOf(editedFile([edit(250, -1), edit(250, -1), edit(9000, 1024)]))).toEqual([[0.5, 3.5, 6.5], null]);
+        expect(clockOf(editedFile([edit(0, -1), edit(9000, 1024)]))).toEqual([[0, 3, 6], null]);
+        expect(clockOf(editedFile([edit(7700, 20992)]))).toEqual([[-1.3, 1.7, 4.7], null]);
+      });
+
+      // ffmpeg drops the frames between the edits, and mediabunny shows every frame from the first
+      // edit's on. The keyframes are found by their decode times, two frames before they are shown.
+      it("is the file's raw clock under a list of several edits, moved by the first edit", () => {
+        const analysis = analysisOf(editedFile([edit(3000, 1024), edit(3000, 47104)]));
+        expect(analysis.rawShiftSec).toBe(1024 / 15360);
+        expect(analysis.keyframeSeekTimesSec).toEqual([-1024 / 15360, 45056 / 15360, 91136 / 15360]);
+        expect(analysis.keyframeTimestampsSec).toEqual([0, 3, 6]);
+      });
+
+      // mediabunny holds the video back by the empty edit, so its clock runs behind the file's raw one.
+      it("runs behind mediabunny's where an empty edit holds the video back further than the edit starts it", () => {
+        expect(clockOf(editedFile([edit(100, -1), edit(3000, 1024), edit(3000, 47104)]))).toEqual([
+          [512 / 15360, 46592 / 15360, 92672 / 15360],
+          -512 / 15360,
+        ]);
+      });
+
+      // mediabunny ignores a list whose edit plays at another rate, so its clock is the file's raw one.
+      it.each([
+        { label: "twice the speed", list: [edit(4500, 1024, [2, 0])] },
+        { label: "half the speed", list: [edit(18000, 1024, [0, -32768])] },
+        // Long enough to run past the last frame at rate 1, as ffmpeg plays it.
+        { label: "one and a half times the speed", list: [edit(9100, 1024, [1, -32768])] },
+        { label: "a frame held still", list: [edit(1000, 1024, [0, 0]), edit(8000, 1024)] },
+      ])("is the file's raw clock under an edit at $label", ({ list }) => {
+        expect(clockOf(editedFile(list))).toEqual([[0, 3, 6], 0]);
+      });
+
+      // ffmpeg shows nothing of an edit of no length in a file whose moov holds its frames, where
+      // mediabunny takes it as the edit.
+      it("is moved by an edit of no length", () => {
+        expect(clockOf(editedFile([edit(0, 1024)]))).toEqual([
+          [-1024 / 15360, 45056 / 15360, 91136 / 15360],
+          1024 / 15360,
+        ]);
+        expect(clockOf(editedFile([edit(0, 5000), edit(0, -1), edit(9000, 1024)]))[1]).toBe(5000 / 15360);
+      });
+
+      // ffmpeg shows the first frame again over an empty edit after the last one.
+      it("is moved by the edit under a list ending on an empty edit", () => {
+        expect(clockOf(editedFile([edit(9000, 1024), edit(100, -1)]))[1]).toBe(1024 / 15360);
+      });
+
+      // Running on past the last frame, as an edit ffmpeg reads as mediabunny does would.
+      it("is moved by an edit from before the media's start", () => {
+        expect(clockOf(editedFile([edit(9100, -2)]))).toEqual([[2 / 15360, 46082 / 15360, 92162 / 15360], -2 / 15360]);
+      });
+
+      // ffmpeg stops the video at the edit's end, dropping every frame shown there or later: here the
+      // last, which an edit 269 frames long, at 600 ticks a second as QuickTime counts them, leaves out.
+      it("is moved by a single edit ending before the last frame is shown, and only then", () => {
+        const short = editedFile([edit(5380, 1024)], [], { movieTimescale: 600 });
+        expect(clockOf(short)[1]).toBe(1024 / 15360);
+        expect(clockOf(editedFile([edit(5400, 1024)], [], { movieTimescale: 600 }))[1]).toBe(null);
+      });
+
+      // Each frame's decode time is held back by the most any frame is decoded after it is shown, as
+      // ffmpeg holds them back, so none comes after its frame is shown.
+      it("holds the decode times back by the decode lag of a file decoding frames after they are shown", () => {
+        const late = editedFile([edit(3000, 1024), edit(3000, 47104)], [], { compositionTicks: -512 });
+        expect(clockOf(late)).toEqual([[-1536 / 15360, 44544 / 15360, 90624 / 15360], 1024 / 15360]);
+      });
+
+      // A fragmented file whose moov holds no frames has ffmpeg move every frame by the list's first
+      // entry, less an empty one ahead of it, and trim nothing: mediabunny's reading wherever that comes
+      // to the same.
+      describe("with every frame in the file's fragments", () => {
+        const fragmented = (list: MP4BoxEditListEntry[]): ISOFile => editedFile(list, [], { fragmented: true });
+
+        it("is ffmpeg's own wherever ffmpeg moves the frames as far as mediabunny", () => {
+          expect(clockOf(fragmented([edit(0, 1024)]))).toEqual([[0, 3, 6], null]);
+          expect(clockOf(fragmented([edit(3000, 1024), edit(3000, 47104)]))).toEqual([[0, 3, 6], null]);
+          expect(clockOf(fragmented([edit(100, -1), edit(9000, 1024)]))).toEqual([[0.1, 3.1, 6.1], null]);
+          // 33 ms is 506.88 of the track's ticks, which ffmpeg rounds to the nearest, as mediabunny does.
+          expect(clockOf(fragmented([edit(33, -1), edit(9000, 1024)]))[1]).toBe(null);
+          expect(clockOf(fragmented([edit(7700, 20992)]))).toEqual([[-1.3, 1.7, 4.7], null]);
+        });
+
+        // ffmpeg takes only an empty first entry as the delay, and the entry after it as the edit.
+        it("is the file's raw clock, moved by mediabunny's edit, wherever ffmpeg moves the frames otherwise", () => {
+          expect(clockOf(fragmented([edit(100, -1), edit(100, -1), edit(9000, 1024)]))).toEqual([
+            [2048 / 15360, 48128 / 15360, 94208 / 15360],
+            -2048 / 15360,
+          ]);
+          expect(clockOf(fragmented([edit(4500, 1024, [2, 0])]))).toEqual([[0, 3, 6], 0]);
+          expect(clockOf(fragmented([edit(9000, -2)]))[1]).toBe(-2 / 15360);
+          // An empty edit alone holds every frame back in ffmpeg, where mediabunny reads no list at all.
+          expect(clockOf(fragmented([edit(100, -1)]))).toEqual([[0, 3, 6], 0]);
+        });
       });
     });
   });

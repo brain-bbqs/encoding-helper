@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.5.35
+
+#### 🐛 Bug Fix
+
+- Motion JPEG, ProRes, MPEG-2 and other MOV and MP4 videos now open, PCM audio now encodes, and multi-track files show the tracks ffmpeg encodes ([#112](https://github.com/brain-bbqs/encoding-helper/pull/112))
+
+## 1.5.34
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples now match the original on videos whose edit list holds several edits, plays at another rate, or ends early ([#110](https://github.com/brain-bbqs/encoding-helper/pull/110))
+
+## 1.5.33
+
+#### 🐛 Bug Fix
+
+- Side-by-Side lines up and shows or explains the original on videos without usable keyframes, and Inspect and the seeking test stop reporting keyframes such videos lack ([#109](https://github.com/brain-bbqs/encoding-helper/pull/109))
+
 ## 1.5.32
 
 #### 🐛 Bug Fix

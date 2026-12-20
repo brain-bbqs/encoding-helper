@@ -36,6 +36,12 @@ function initialAppState(): AppState {
     decodeLagSec: 0,
     unreadableFromSec: null,
     wholeDuration: null,
+    frameTimesSec: [],
+    rawShiftSec: null,
+    videoTrackId: null,
+    audioTrackId: null,
+    audioFitsMp4: true,
+    cutContainer: "mp4",
     seekResults: null,
     reencodeResult: null,
   };
@@ -131,12 +137,14 @@ export function resetState(): void {
   Object.assign(sampledEncode, initialSampledEncode(sampledEncode.matrix));
 }
 
-/** The loaded file's video track, or null before a file is open or when it has none. */
+/** The loaded file's video track, the one the tabs read (listed first among the video tracks, see
+ * loadMediabunnyMetadata), or null before a file is open or when it has none. */
 export function videoTrackInfo(): TrackInfo | null {
   return state.tracks?.find((t) => t.kind === "video") ?? null;
 }
 
-/** The loaded file's audio track, or null before a file is open or when it has none. */
+/** The loaded file's audio track, the one ffmpeg copies (listed first among the audio tracks, see
+ * loadMediabunnyMetadata), or null before a file is open or when it has none. */
 export function audioTrackInfo(): TrackInfo | null {
   return state.tracks?.find((t) => t.kind === "audio") ?? null;
 }
@@ -145,5 +153,5 @@ export function audioTrackInfo(): TrackInfo | null {
 export function currentVideoInfo(): VideoInfo | null {
   const vt = videoTrackInfo();
   if (!vt || vt.codedWidth == null || vt.codedHeight == null) return null;
-  return { fps: state.fps, width: vt.codedWidth, height: vt.codedHeight };
+  return { fps: state.fps, width: vt.codedWidth, height: vt.codedHeight, audioFitsMp4: state.audioFitsMp4 };
 }

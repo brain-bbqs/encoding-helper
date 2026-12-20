@@ -477,6 +477,13 @@ label.field-label {
 .field-compact {
   max-width: 320px;
 }
+/* A line under a field saying what its setting does to this file, where that is not what the setting
+   says on its face. */
+.field-note {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: var(--muted);
+}
 .row {
   display: flex;
   gap: 16px;

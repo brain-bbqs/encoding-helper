@@ -465,8 +465,9 @@ export function codecExplainer(codecInfo: CodecInfo | null): string | null {
 }
 
 /**
- * What each codec is, keyed by mediabunny's short codec id, shown under the track that uses it.
- * The profile/level parsing that goes beside it stays in lib/codecKb, which reads these. Its keys
+ * What each codec is, keyed by mediabunny's short codec id (or, for a codec mediabunny names none of,
+ * the knowledge base's own: see lib/codecKb's SAMPLE_ENTRIES), shown under the track that uses
+ * it. The profile/level parsing that goes beside it stays in lib/codecKb, which reads these. Its keys
  * are exactly the ones written here, so an entry there naming a key this lacks does not compile.
  */
 export const CODEC_DESCRIPTIONS = {
@@ -486,6 +487,24 @@ export const CODEC_DESCRIPTIONS = {
   eac3: "An extension of AC-3 with higher efficiency and up to 7.1 channels; common in modern streaming and broadcast.",
   ulaw: "The telephone audio standard of North America and Japan. Each sample is stored in 8 bits on a logarithmic (companding) scale that keeps quiet sounds fine-grained and loud ones coarse. That rounding is lossy, trading some fidelity for half the size of 16-bit PCM.",
   alaw: "The telephone audio standard of Europe and most of the world outside North America. Like &mu;-law it stores each sample in 8 bits on a logarithmic (companding) scale, with a slightly different curve; the rounding is lossy, trading some fidelity for half the size of 16-bit PCM.",
+  mjpeg:
+    "Every frame compressed on its own as a JPEG still image, with nothing predicted from any other frame. Every frame is a keyframe, so any frame decodes by itself and a cut can start anywhere, but the file runs many times the size of an H.264 encode of the same picture. Common in scientific and machine-vision cameras, which can write it with very little processing.",
+  mpeg4:
+    "The MPEG-4 video codec of the DivX and Xvid era, which predicts each frame from earlier ones (and, with B-frames, later ones) in blocks of 8&times;8 pixels. More efficient than MPEG-2 and long superseded by H.264, which MPEG-4 standardised later as its Part 10.",
+  mpeg2:
+    "The codec of DVDs and digital broadcast television, which established the I-, P- and B-frame structure H.264 still uses. Roughly half as efficient as H.264, it is still written by broadcast and older professional cameras.",
+  mpeg1:
+    "The first MPEG video codec, made for Video CD at about 1.5 Mb/s, and the start of the block-based, motion-compensated prediction every later codec refines.",
+  h263: "A low-bitrate videoconferencing codec and the ancestor of MPEG-4 Part 2, best known from early mobile phone video in 3GP files. It is limited to a few fixed picture sizes and long superseded by H.264.",
+  dnxhd:
+    "Avid's intraframe-only editing codec: every frame a keyframe at a high, fixed bitrate, like ProRes, so the files are large and every frame cuts cleanly. DNxHR is its extension to resolutions beyond HD. Meant for editing workflows, not delivery.",
+  png: "Every frame stored as a lossless PNG image: every pixel kept exactly and every frame independent, at a size far beyond even a lossless H.264 encode. Seen in screen recordings and exported animation.",
+  qtrle:
+    "Apple's lossless run-length codec from the first QuickTime, which stores only the pixels that changed since the frame before. Compact for flat synthetic graphics, and very large for camera footage.",
+  theora:
+    "Xiph.Org's royalty-free codec built on On2's VP3, the open web codec of its day and the original video of Ogg files. Superseded by VP8 and VP9.",
+  jpeg2000:
+    "Wavelet-based still-image compression applied to each frame on its own, lossless or lossy, with no prediction between frames. Used for digital cinema packages and archival masters.",
 } satisfies Record<string, string>;
 
 /** Shown for uncompressed audio, which has no knowledge-base entry of its own. */
@@ -641,6 +660,18 @@ export const GOP_HISTOGRAM_CAPTION = "GOP length per keyframe interval";
  */
 export function gopRunNote(gopsPerBar: number, lastRunShorter: boolean): string {
   return `Each bar covers ${lastRunShorter ? "up to " : ""}${gopsPerBar.toLocaleString()} consecutive GOPs and shows the longest.`;
+}
+
+/** In the GOP card in place of the histogram, for a file with no keyframe table: none marked, or the
+ * one that called every frame a keyframe emptied at load (see keyframesMislabelled). On the page only,
+ * as UNKNOWN_DURATION_NOTE is; the document's GOP rows say it with their dashes. The decode times are
+ * pointed to only where the seeking test can run, which it cannot on a video this browser cannot
+ * decode (see AppState.originalUndecodable). */
+export function keyframesUnmarkedNote(seekTestRuns: boolean): string {
+  const note =
+    "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
+    "distances for the seeking test to report.";
+  return seekTestRuns ? `${note} Its decode times still show what a seek costs.` : note;
 }
 
 /** What the seeking test measures, above its controls on the page. */
