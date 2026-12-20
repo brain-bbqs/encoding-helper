@@ -19,15 +19,21 @@ export function seekResultRow(r: SeekResult): string[] {
   ];
 }
 
-/** The three figures a run is summarised by, none of them for a run with nothing in it. */
+/**
+ * The three figures a run is summarised by, none of them for a run with nothing in it. The distance is
+ * averaged over the timestamps that have a keyframe before them: one before the first keyframe has no
+ * distance to one, which counted as zero pulled the average down, and a file with no keyframe table
+ * has none at all, which averaged to a keyframe always right there.
+ */
 export function seekSummary(results: SeekResult[]): {
   avgDist: number | null;
   avgDecode: number | null;
   maxDecode: number | null;
 } {
   if (!results.length) return { avgDist: null, avgDecode: null, maxDecode: null };
+  const dists = results.flatMap((r) => (r.dist == null ? [] : [r.dist]));
   return {
-    avgDist: results.reduce((a, r) => a + (r.dist ?? 0), 0) / results.length,
+    avgDist: dists.length ? dists.reduce((a, d) => a + d, 0) / dists.length : null,
     avgDecode: results.reduce((a, r) => a + r.decodeMs, 0) / results.length,
     // A spread is safe here: the field holds a run to two hundred timestamps.
     maxDecode: Math.max(...results.map((r) => r.decodeMs)),

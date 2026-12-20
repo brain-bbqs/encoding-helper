@@ -47,6 +47,18 @@ declare module "mp4box" {
   export interface MP4BoxSampleEntry {
     type?: string;
     btrt?: MP4BoxBitRateBox;
+    /** The H.264 decoder configuration, and how many bytes (less one) give each NAL unit's length. */
+    avcC?: { lengthSizeMinusOne?: number };
+    /** The HEVC one, likewise. */
+    hvcC?: { lengthSizeMinusOne?: number };
+  }
+
+  /** A track's `stss` sync sample table: where the box starts, its header's length with the version
+   * and flags, and its entries as written, which count samples from 1 (from 0 in some files). */
+  export interface MP4BoxSyncSampleBox {
+    start?: number;
+    hdr_size?: number;
+    sample_numbers?: ArrayLike<number>;
   }
 
   /**
@@ -68,9 +80,14 @@ declare module "mp4box" {
    * unparsed, and most of a file's tracks carry no edit list at all.
    */
   export interface MP4BoxTrak {
-    tkhd?: { track_id?: number };
+    /** `flags` & 1 is "enabled", which ffmpeg reads as the track to play by default. */
+    tkhd?: { track_id?: number; flags?: number };
     edts?: { elst?: { entries?: MP4BoxEditListEntry[] } };
-    mdia?: { minf?: { stbl?: { stsd?: { entries?: MP4BoxSampleEntry[] } } } };
+    mdia?: {
+      /** What the track holds: "vide", "soun", and so on. */
+      hdlr?: { handler?: string };
+      minf?: { stbl?: { stsd?: { entries?: MP4BoxSampleEntry[] }; stss?: MP4BoxSyncSampleBox } };
+    };
   }
 
   export interface ISOFile {

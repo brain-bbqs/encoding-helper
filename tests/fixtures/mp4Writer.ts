@@ -91,13 +91,34 @@ function fullBox(type: string, version: number, flags: number, ...parts: Part[])
 /** The identity matrix the movie and track headers carry. */
 const MATRIX = [...u32(0x10000), ...zeros(12), ...u32(0x10000), ...zeros(12), ...u32(0x40000000)];
 
+/** How the file is written beyond its edit list. */
+export interface Mp4Options {
+  /** Numbers the sync sample table from 0, as some writers do, where the format counts from 1. */
+  zeroBasedStss?: boolean;
+  /** Leaves the sync sample table out, which the format reads as every frame being a keyframe. */
+  noStss?: boolean;
+  /** Makes every frame a keyframe (an IDR), as an all-intra stream is. */
+  everyFrameKey?: boolean;
+  /** Starts the track this many frames (in decode order) into its first group, as a recording that
+   * began part-way into one does: those frames are left out, the times of the rest kept as they are
+   * shown relative to one another. */
+  skipFirst?: number;
+}
+
 /** Every frame in decode order: its decode and composition times and whether it is a keyframe. */
-function frames(): { dts: number; cts: number; sync: boolean }[] {
+function frames(options: Mp4Options = {}): { dts: number; cts: number; sync: boolean }[] {
   const size = GOP_DECODE_ORDER.length;
+  const skip = options.skipFirst ?? 0;
   return Array.from({ length: GOPS * size }, (_, i) => {
     const shown = Math.floor(i / size) * size + GOP_DECODE_ORDER[i % size];
-    return { dts: i * FRAME_TICKS, cts: shown * FRAME_TICKS + COMPOSITION_DELAY_TICKS, sync: shown % size === 0 };
-  });
+    return {
+      dts: i * FRAME_TICKS,
+      cts: shown * FRAME_TICKS + COMPOSITION_DELAY_TICKS,
+      sync: options.everyFrameKey || shown % size === 0,
+    };
+  })
+    .slice(skip)
+    .map((f) => ({ ...f, dts: f.dts - skip * FRAME_TICKS, cts: f.cts - skip * FRAME_TICKS }));
 }
 
 function sampleBytes(sync: boolean): number[] {
@@ -105,8 +126,8 @@ function sampleBytes(sync: boolean): number[] {
   return [...u32(SAMPLE_BYTES - 4), sync ? 0x65 : 0x41, ...zeros(SAMPLE_BYTES - 5)];
 }
 
-function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number): Bytes {
-  const all = frames();
+function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number, options: Mp4Options): Bytes {
+  const all = frames(options);
   const trackTicks = all.length * FRAME_TICKS;
   const movieTicks = Math.round((trackTicks / TIMESCALE) * MOVIE_TIMESCALE);
   const avc1 = box(
@@ -125,13 +146,14 @@ function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number): Bytes {
     u16(0xffff), // pre_defined: -1
     box("avcC", AVC_CONFIG),
   );
-  const syncNumbers = all.flatMap((f, i) => (f.sync ? [i + 1] : []));
+  const first = options.zeroBasedStss ? 0 : 1;
+  const syncNumbers = all.flatMap((f, i) => (f.sync ? [i + first] : []));
   const stbl = box(
     "stbl",
     fullBox("stsd", 0, 0, u32(1), avc1),
     fullBox("stts", 0, 0, u32(1), u32(all.length), u32(FRAME_TICKS)),
     fullBox("ctts", 0, 0, u32(all.length), ...all.map((f) => [...u32(1), ...u32(f.cts - f.dts)])),
-    fullBox("stss", 0, 0, u32(syncNumbers.length), ...syncNumbers.map(u32)),
+    options.noStss ? [] : fullBox("stss", 0, 0, u32(syncNumbers.length), ...syncNumbers.map(u32)),
     fullBox("stsc", 0, 0, u32(1), u32(1), u32(all.length), u32(1)),
     fullBox("stsz", 0, 0, u32(0), u32(all.length), ...all.map(() => u32(SAMPLE_BYTES))),
     fullBox("stco", 0, 0, u32(1), u32(mdatPayloadAt)),
@@ -195,18 +217,18 @@ function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number): Bytes {
 }
 
 /** The file, faststart (the moov ahead of the mdat), with the edit list `edits` on its one track, or
- * none when left out. */
-export function writeVideoMp4(edits?: Mp4Edit[]): Bytes {
+ * none when left out, written as `options` say. */
+export function writeVideoMp4(edits?: Mp4Edit[], options: Mp4Options = {}): Bytes {
   const ftyp = box("ftyp", fourCc("isom"), u32(0x200), fourCc("isom"), fourCc("iso2"), fourCc("avc1"), fourCc("mp41"));
   // The moov's size does not depend on where the samples are, so it is written once to measure it
   // and again with their offset.
-  const at = ftyp.length + moov(edits, 0).length + 8;
+  const at = ftyp.length + moov(edits, 0, options).length + 8;
   return concat([
     ftyp,
-    moov(edits, at),
+    moov(edits, at, options),
     box(
       "mdat",
-      frames().flatMap((f) => sampleBytes(f.sync)),
+      frames(options).flatMap((f) => sampleBytes(f.sync)),
     ),
   ]);
 }

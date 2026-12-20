@@ -2,17 +2,24 @@ import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry } from
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkedSource } from "../../src/lib/chunkedSource";
 import {
+  canCutStretches,
   declaresConstantBitrate,
+  defaultAudioTrackId,
   detectFaststart,
   extractBoxTree,
   extractDeclaredBitrate,
   extractSampleAnalysis,
   firstKeyframeFromZero,
+  framesDecodedFrom,
+  indexAtOrBefore,
+  nalLayout,
   nearestKeyframeAtOrBefore,
   parseWithMp4Box,
   snapToKeyframe,
+  stretchStart,
+  withoutKeyframes,
 } from "../../src/lib/mp4boxParser";
-import type { BoxNode } from "../../src/lib/types";
+import type { BoxNode, SampleAnalysis } from "../../src/lib/types";
 import { capArguments } from "./helpers/arguments";
 
 // The parser drives mp4box rather than implementing it, so the file object it is handed is a stub:
@@ -50,6 +57,36 @@ describe("nearestKeyframeAtOrBefore", () => {
   });
 });
 
+describe("indexAtOrBefore", () => {
+  const times = [-0.5, 0, 2, 4.5, 10];
+
+  it("is the index of the last entry at or before t", () => {
+    expect(indexAtOrBefore(times, 4.5)).toBe(3);
+    expect(indexAtOrBefore(times, 4.4)).toBe(2);
+    expect(indexAtOrBefore(times, 0)).toBe(1);
+    expect(indexAtOrBefore(times, 1000)).toBe(4);
+  });
+
+  it("is -1 before the first entry, and for no entries at all", () => {
+    expect(indexAtOrBefore(times, -1)).toBe(-1);
+    expect(indexAtOrBefore([], 5)).toBe(-1);
+  });
+
+  // Halved each step rather than walked: a long recording has a frame list of millions.
+  it("finds an entry in a long list in a few dozen reads rather than one per entry", () => {
+    const long = Array.from({ length: 1_000_000 }, (_, i) => i / 30);
+    let reads = 0;
+    const counted = new Proxy(long, {
+      get(target, key, receiver) {
+        if (typeof key === "string" && /^\d+$/.test(key)) reads++;
+        return Reflect.get(target, key, receiver) as unknown;
+      },
+    });
+    expect(indexAtOrBefore(counted, 600_000.5 / 30)).toBe(600_000);
+    expect(reads).toBeLessThan(25);
+  });
+});
+
 describe("snapToKeyframe", () => {
   it("snaps back to the keyframe at or before the second asked for", () => {
     expect(snapToKeyframe([0, 2, 4.5, 10], 3.9)).toBe(2);
@@ -72,6 +109,171 @@ describe("snapToKeyframe", () => {
   it("takes the second asked for when no keyframe is at or after zero", () => {
     expect(snapToKeyframe([], 5)).toBe(5);
     expect(snapToKeyframe([-1.3], 3)).toBe(3);
+  });
+});
+
+// The one rule the run and the sample picker's preview start a stretch by, so the frame shown under
+// the band is the frame the encode starts on.
+describe("stretchStart", () => {
+  const timeline = (keyframeTimestampsSec: number[], frameTimesSec: number[] = []) => ({
+    keyframeTimestampsSec,
+    frameTimesSec,
+  });
+
+  it("starts a stretch on a keyframe where the file has one at or after zero to cut at", () => {
+    const keyed = timeline([0, 2, 4], [0, 1, 2, 3, 4]);
+    expect(canCutStretches(keyed)).toBe(true);
+    expect(stretchStart(keyed, 3.5)).toBe(2);
+  });
+
+  // Nothing to cut at: the stretch is trimmed out of the whole video, frame for frame, so it starts
+  // on the frame on screen at the second asked for.
+  it("starts a stretch on the frame on screen at its start where nothing can be cut", () => {
+    const frames = Array.from({ length: 90 }, (_, i) => i / 30);
+    for (const keyframes of [[], [-1.3]]) {
+      expect(canCutStretches(timeline(keyframes))).toBe(false);
+      expect(stretchStart(timeline(keyframes, frames), 1.01)).toBe(30 / 30);
+      expect(stretchStart(timeline(keyframes, frames), 1.5)).toBe(45 / 30);
+    }
+  });
+
+  // A copy trimmed part-way into a GOP keeps the frames before its edit, shown before zero, where no
+  // stretch can start: one asked for at zero starts on the first frame shown.
+  it("never starts a stretch on a frame before zero", () => {
+    const frames = [-0.1, -0.05, 0.02, 0.07];
+    expect(stretchStart(timeline([], frames), 0)).toBe(0.02);
+    expect(stretchStart(timeline([], frames), 0.05)).toBe(0.02);
+  });
+
+  it("starts where asked with no frame list to snap to", () => {
+    expect(stretchStart(timeline([]), 1.234)).toBe(1.234);
+  });
+});
+
+describe("framesDecodedFrom", () => {
+  /** Frames in decode order shown at `shown` (thirtieths of a second), as an open GOP's I-frame and
+   * its B-frames have them: the I-frame shown third, two leading frames decoded after it. */
+  const samples = (shown: number[]) => shown.map((s) => ({ size: 1, ctsSec: s / 30, is_sync: false }));
+
+  it("is every frame's time, in the order they are shown, from a clean start", () => {
+    expect(framesDecodedFrom(samples([0, 3, 1, 2, 6, 4, 5]), { index: 0, open: false })).toEqual(
+      [0, 1, 2, 3, 4, 5, 6].map((s) => s / 30),
+    );
+  });
+
+  // A recording that began part-way into a GOP decodes nothing before the first frame it can start on.
+  it("leaves out every frame decoded before the start", () => {
+    expect(framesDecodedFrom(samples([3, 1, 2, 6, 4, 5]), { index: 3, open: false })).toEqual(
+      [4, 5, 6].map((s) => s / 30),
+    );
+  });
+
+  // An open GOP's I-frame: the frames decoded after it but shown before it refer to frames the
+  // decoder never had, and it leaves them out; those shown after it stay.
+  it("leaves out an open start's leading frames", () => {
+    expect(framesDecodedFrom(samples([2, 0, 1, 5, 3, 4]), { index: 0, open: true })).toEqual(
+      [2, 3, 4, 5].map((s) => s / 30),
+    );
+    // A clean start, an IDR with leading pictures that need nothing before it, keeps them.
+    expect(framesDecodedFrom(samples([2, 0, 1, 5, 3, 4]), { index: 0, open: false })).toHaveLength(6);
+  });
+
+  // Two frames at one time cannot be told apart by it, so no stretch can be placed among them.
+  it("gives no frames at all where two share a time", () => {
+    expect(framesDecodedFrom(samples([0, 1, 1, 2]), { index: 0, open: false })).toEqual([]);
+  });
+
+  it("gives none for a start past the last frame", () => {
+    expect(framesDecodedFrom(samples([0, 1]), { index: 2, open: true })).toEqual([]);
+  });
+});
+
+describe("withoutKeyframes", () => {
+  it("empties the keyframe table, its seek times and GOPs, and marks no frame a keyframe", () => {
+    const analysis: SampleAnalysis = {
+      samples: [
+        { size: 1, ctsSec: 0, is_sync: true },
+        { size: 1, ctsSec: 1 / 30, is_sync: true },
+      ],
+      gopLengths: [1, 1],
+      hasBFrames: false,
+      keyframeTimestampsSec: [0, 1 / 30],
+      keyframeSeekTimesSec: [0, 1 / 30],
+      decodeLagSec: 0,
+      unreadableFromSec: null,
+      frameTimesSec: [0, 1 / 30],
+    };
+    expect(withoutKeyframes(analysis)).toEqual({
+      ...analysis,
+      samples: [
+        { size: 1, ctsSec: 0, is_sync: false },
+        { size: 1, ctsSec: 1 / 30, is_sync: false },
+      ],
+      gopLengths: [],
+      keyframeTimestampsSec: [],
+      keyframeSeekTimesSec: [],
+    });
+    // The analysis it was handed is left as it was.
+    expect(analysis.gopLengths).toEqual([1, 1]);
+  });
+});
+
+describe("nalLayout", () => {
+  /** A file whose track 1 has the sample entry `entry`. */
+  const fileWith = (entry: unknown): ISOFile =>
+    ({
+      moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stsd: { entries: [entry] } } } } }] },
+    }) as never;
+
+  it("reads how an H.264 or HEVC track packs its NAL units", () => {
+    expect(nalLayout(fileWith({ type: "avc1", avcC: { lengthSizeMinusOne: 3 } }), 1)).toEqual({
+      codec: "avc",
+      lengthSize: 4,
+    });
+    expect(nalLayout(fileWith({ type: "avc3", avcC: { lengthSizeMinusOne: 1 } }), 1)).toEqual({
+      codec: "avc",
+      lengthSize: 2,
+    });
+    expect(nalLayout(fileWith({ type: "hvc1", hvcC: { lengthSizeMinusOne: 3 } }), 1)).toEqual({
+      codec: "hevc",
+      lengthSize: 4,
+    });
+    expect(nalLayout(fileWith({ type: "hev1", hvcC: { lengthSizeMinusOne: 0 } }), 1)).toEqual({
+      codec: "hevc",
+      lengthSize: 1,
+    });
+  });
+
+  it("has none to give for another codec, a track it cannot find, or a moov it never read", () => {
+    expect(nalLayout(fileWith({ type: "av01" }), 1)).toBeNull();
+    expect(nalLayout(fileWith({ type: "avc1" }), 1)).toBeNull();
+    expect(nalLayout(fileWith({ type: "avc1", avcC: { lengthSizeMinusOne: 3 } }), 2)).toBeNull();
+    expect(nalLayout({} as ISOFile, 1)).toBeNull();
+  });
+});
+
+// The audio ffmpeg copies when it picks by itself, which is what a cut stretch carries: the track the
+// file says to play, by the "enabled" flag of its header, or the first where none says so.
+describe("defaultAudioTrackId", () => {
+  const trak = (id: number, handler: string, flags: number) => ({
+    tkhd: { track_id: id, flags },
+    mdia: { hdlr: { handler } },
+  });
+  const fileOf = (...traks: unknown[]): ISOFile => ({ moov: { traks } }) as never;
+
+  it("is the audio track the file marks to play", () => {
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "soun", 3), trak(3, "soun", 2)))).toBe(2);
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "soun", 2), trak(3, "soun", 3)))).toBe(3);
+  });
+
+  it("is the first audio track where none is marked, and none without audio", () => {
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(4, "soun", 0), trak(5, "soun", 0)))).toBe(4);
+    expect(defaultAudioTrackId(fileOf(trak(1, "vide", 3), trak(2, "text", 3)))).toBeNull();
+    expect(defaultAudioTrackId({} as ISOFile)).toBeNull();
+    expect(defaultAudioTrackId(fileOf({}, trak(6, "soun", 1)))).toBe(6);
+    // A header that states no flags marks nothing; one mp4box could not read names no track.
+    expect(defaultAudioTrackId(fileOf({ tkhd: { track_id: 7 }, mdia: { hdlr: { handler: "soun" } } }))).toBe(7);
+    expect(defaultAudioTrackId(fileOf({ mdia: { hdlr: { handler: "soun" } } }))).toBeNull();
   });
 });
 
@@ -369,6 +571,39 @@ describe("extractSampleAnalysis", () => {
     expect(() => extractSampleAnalysis(fileOfSamples([]), 1, 600)).toThrow("No samples found");
   });
 
+  // What ffmpeg decodes reading the file with its edit list ignored, from a frame it can start on.
+  it("lists every frame's time in the order they are shown", () => {
+    const reordered = frames(4, 4).map((s, i) => ({ ...s, cts: [20, 80, 40, 60][i] }));
+    expect(extractSampleAnalysis(fileOfSamples(reordered), 1, 600).frameTimesSec).toEqual(
+      [20, 40, 60, 80].map((t) => t / 600),
+    );
+  });
+
+  describe("with a sync sample table numbered from 0", () => {
+    /** 90 frames at 30 fps whose stss holds `numbers`, and the sync flags mp4box gives them, which
+     * counts the table from 1 whatever its first entry is. */
+    function stssFile(numbers: number[]): ISOFile {
+      const entries = frames(90, 1).map((s, i) => ({ ...s, is_sync: numbers.includes(i + 1) }));
+      return {
+        getTrackSamplesInfo: () => entries,
+        moov: { traks: [{ tkhd: { track_id: 1 }, mdia: { minf: { stbl: { stss: { sample_numbers: numbers } } } } }] },
+      } as unknown as ISOFile;
+    }
+
+    // ffmpeg's own reading (mov.c's key_off): a table whose first entry is 0 counts from 0.
+    it("takes its entries as counting from 0, as ffmpeg does", () => {
+      const analysis = extractSampleAnalysis(stssFile([0, 30, 60]), 1, 600);
+      expect(analysis.keyframeTimestampsSec).toEqual([0, 600 / 600, 1200 / 600]);
+      expect(analysis.gopLengths).toEqual([30, 30, 30]);
+      expect(analysis.samples.filter((s) => s.is_sync)).toHaveLength(3);
+    });
+
+    it("leaves a table counting from 1, or an empty one, as mp4box reads it", () => {
+      expect(extractSampleAnalysis(stssFile([1, 31, 61]), 1, 600).keyframeTimestampsSec).toEqual([0, 1, 2]);
+      expect(extractSampleAnalysis(stssFile([]), 1, 600).keyframeTimestampsSec).toEqual([]);
+    });
+  });
+
   // ffmpeg's seek goes by decode times, and a file without an edit list keeps its own: a fragmented
   // one's first fragment can be anywhere, here 100 s in, with each frame shown a frame after it is
   // decoded.
@@ -557,6 +792,16 @@ describe("extractSampleAnalysis", () => {
 
     // The way `ffmpeg -ss 1.3 -i in.mp4 -c copy` trims a file: the edit starts 1.3 s into a GOP, so
     // the keyframe that GOP is decoded from comes before zero, which a seek still has to start at.
+    // ffmpeg is told to read the file without its edit list, so it decodes the frames before the
+    // edit too, and they are counted.
+    it("lists the frames an edit starting part-way into a GOP puts before zero", () => {
+      const frameTimes = extractSampleAnalysis(editedFile([edit(7700, 20992)]), 1, 15360).frameTimesSec;
+      expect(frameTimes).toHaveLength(270);
+      expect(frameTimes[0]).toBe(-1.3);
+      expect(frameTimes[38]).toBe(-512 / 15360);
+      expect(frameTimes[39]).toBe(0);
+    });
+
     it("keeps the keyframes an edit starting part-way into a GOP puts before zero", () => {
       expect(keyframes(editedFile([edit(7700, 20992)]))).toEqual([-1.3, 1.7, 4.7]);
     });

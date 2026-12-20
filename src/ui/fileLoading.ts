@@ -13,16 +13,24 @@ import { carriesFiles, refuseStrayFileDrops } from "../lib/fileDrags";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { loadMediabunnyMetadata } from "../lib/mediabunnyMeta";
 import {
+  canCutStretches,
+  defaultAudioTrackId,
   detectFaststart,
   extractBoxTree,
   extractDeclaredBitrate,
   extractSampleAnalysis,
+  framesDecodedFrom,
+  nalLayout,
   parseWithMp4Box,
+  withoutKeyframes,
 } from "../lib/mp4boxParser";
+import type { NalLayout } from "../lib/nalUnits";
 import { isPickerDismissed } from "../lib/save";
 import { resetState, state, stateGeneration } from "../lib/state";
-import type { MediabunnyMetadata, SampleInfo } from "../lib/types";
-import type { Input } from "mediabunny";
+import { patchedBlob, patchingFetch, type StssPatch, zeroBasedStssPatch } from "../lib/stssRepair";
+import type { MediabunnyMetadata, SampleAnalysis, SampleInfo } from "../lib/types";
+import { BROWSER_CANNOT_START, ffmpegDecodeStart, packetReader, readPacketFindings } from "../lib/videoPackets";
+import type { Input, Source } from "mediabunny";
 import type { AppElements } from "./elements";
 
 interface FileLoadingCallbacks {
@@ -94,6 +102,55 @@ async function undecodableReason(meta: MediabunnyMetadata): Promise<string | nul
   return `this browser cannot decode ${name ?? "this video's codec"}`;
 }
 
+/**
+ * What mediabunny reads the file through: the File, or the URL, with a sync sample table numbered
+ * from 0 repaired on the way where `patch` says so (see lib/stssRepair). The app's own parse and
+ * ffmpeg read the file as it is, and both read such a table right.
+ */
+function mediabunnySource(
+  mb: typeof import("mediabunny"),
+  media: { file: File } | { url: string },
+  patch: StssPatch | null,
+): Source {
+  if ("file" in media) return new mb.BlobSource(patch ? patchedBlob(media.file, patch) : media.file);
+  return patch ? new mb.UrlSource(media.url, { fetchFn: patchingFetch(patch) }) : new mb.UrlSource(media.url);
+}
+
+/**
+ * The parse's analysis as the video's own packets correct it (see lib/videoPackets), and why this
+ * browser cannot show its frames, if it cannot. A table that calls every frame a keyframe in a stream
+ * whose frames say otherwise is emptied, so its stretches are trimmed rather than cut at frames that
+ * cannot be decoded on their own. The keyframe check looks no further into the file than
+ * `readableSeconds`, where it stops being readable.
+ *
+ * The frames a trim counts start where ffmpeg's decoder does, which is looked for only on a file that
+ * is trimmed: on a recording begun part-way into a long GOP that is hundreds of packets, tens of
+ * megabytes over a URL, for a count a file cut at its keyframes never uses. Such a file keeps the
+ * parse's count, from its first frame.
+ */
+async function readVideo(
+  mb: typeof import("mediabunny"),
+  meta: MediabunnyMetadata,
+  analysis: SampleAnalysis,
+  layout: NalLayout | null,
+  readableSeconds: number,
+): Promise<{ analysis: SampleAnalysis; undecodable: string | null }> {
+  const codecReason = await undecodableReason(meta);
+  if (!meta.videoTrack) return { analysis, undecodable: codecReason };
+  const reader = packetReader(mb, meta.videoTrack);
+  const findings = await readPacketFindings(reader, {
+    samples: analysis.samples,
+    readableSeconds,
+    browserDecodes: codecReason == null,
+  });
+  const read = findings.keyframesMislabelled ? withoutKeyframes(analysis) : analysis;
+  // The codec first: no frame decodes at all, wherever it would start.
+  const undecodable = codecReason ?? (findings.browserCannotStart ? BROWSER_CANNOT_START : null);
+  if (canCutStretches(read)) return { analysis: read, undecodable };
+  const start = await ffmpegDecodeStart(reader, layout);
+  return { analysis: { ...read, frameTimesSec: framesDecodedFrom(read.samples, start) }, undecodable };
+}
+
 /** What a load was asked to open: a File the reader picked or dropped, or a URL to fetch. */
 type LoadRequest = { kind: "file"; file: File } | { kind: "url"; url: string; name?: string };
 
@@ -141,9 +198,9 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     }
     const videoTrackId = info.videoTracks[0].id;
     const timescale = info.videoTracks[0].timescale;
-    const analysis = extractSampleAnalysis(mp4boxFile, videoTrackId, timescale);
-    const unreadableFrom = analysis.unreadableFromSec;
-    if (unreadableFrom != null && nothingReadable(analysis.samples, unreadableFrom)) {
+    const parsed = extractSampleAnalysis(mp4boxFile, videoTrackId, timescale);
+    const unreadableFrom = parsed.unreadableFromSec;
+    if (unreadableFrom != null && nothingReadable(parsed.samples, unreadableFrom)) {
       throw new Error(
         "No frame of this file can be read: every fragment points at the wrong bytes, as ffmpeg writes " +
           "them when global_sidx is among its -movflags but neither default_base_moof nor omit_tfhd_offset is.",
@@ -154,10 +211,16 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     setLoadingUi(els, "Reading metadata (mediabunny)…");
     const mb = await ensureMediabunny();
     stillWanted();
-    const mbSource = "file" in media ? new mb.BlobSource(media.file) : new mb.UrlSource(media.url);
+    const mbSource = mediabunnySource(mb, media, zeroBasedStssPatch(mp4boxFile, videoTrackId));
     unclaimed = new mb.Input({ source: mbSource, formats: mb.ALL_FORMATS });
     const meta = await loadMediabunnyMetadata(unclaimed);
-    const undecodable = await undecodableReason(meta);
+    // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
+    // mediabunny counts the frames after it, which no reader decodes. It is past zero and has a frame
+    // shown before it (see nothingReadable), so what is left is more than no time.
+    const cut = unreadableFrom != null && unreadableFrom < meta.duration;
+    const duration = cut ? unreadableFrom : meta.duration;
+    const video = await readVideo(mb, meta, parsed, nalLayout(mp4boxFile, videoTrackId), duration);
+    const analysis = video.analysis;
     stillWanted();
 
     // All in one go, after the last await: the state names a file only once that file has loaded,
@@ -175,16 +238,15 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
     state.decodeLagSec = analysis.decodeLagSec;
     state.unreadableFromSec = analysis.unreadableFromSec;
+    state.frameTimesSec = analysis.frameTimesSec;
+    state.videoTrackId = videoTrackId;
+    state.audioTrackId = defaultAudioTrackId(mp4boxFile);
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
-    state.originalUndecodable = undecodable;
+    state.originalUndecodable = video.undecodable;
     state.format = meta.format;
     state.mimeType = meta.mimeType;
-    // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
-    // mediabunny counts the frames after it, which no reader decodes. It is past zero and has a frame
-    // shown before it (see nothingReadable), so what is left is more than no time.
-    const cut = unreadableFrom != null && unreadableFrom < meta.duration;
-    state.duration = cut ? unreadableFrom : meta.duration;
+    state.duration = duration;
     state.wholeDuration = cut ? meta.duration : null;
     state.tags = meta.tags;
     state.tracks = meta.tracks;
