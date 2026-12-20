@@ -37,6 +37,7 @@ function initialAppState(): AppState {
     unreadableFromSec: null,
     wholeDuration: null,
     frameTimesSec: [],
+    rawShiftSec: null,
     videoTrackId: null,
     audioTrackId: null,
     seekResults: null,

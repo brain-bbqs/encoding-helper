@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.34
+
+#### 🐛 Bug Fix
+
+- Side-by-Side samples now match the original on videos whose edit list holds several edits, plays at another rate, or ends early ([#110](https://github.com/brain-bbqs/encoding-helper/pull/110))
+
 ## 1.5.33
 
 #### 🐛 Bug Fix

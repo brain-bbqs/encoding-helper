@@ -227,8 +227,12 @@ export function buildFfmpegArgs(
   return args;
 }
 
-/** What a cut reads of the loaded file's timeline (see SampleAnalysis); callers pass the state. */
-export type CutTimeline = Pick<AppState, "keyframeTimestampsSec" | "keyframeSeekTimesSec" | "decodeLagSec">;
+/** What a cut reads of the loaded file's timeline (see SampleAnalysis), and the tracks it maps where
+ * it reads the file twice (see AppState); callers pass the state. */
+export type CutTimeline = Pick<
+  AppState,
+  "keyframeTimestampsSec" | "keyframeSeekTimesSec" | "decodeLagSec" | "rawShiftSec" | "videoTrackId" | "audioTrackId"
+>;
 
 /**
  * The stream copy that cuts `window` out of the source, `inName`, into `outName` ahead of its
@@ -237,9 +241,23 @@ export type CutTimeline = Pick<AppState, "keyframeTimestampsSec" | "keyframeSeek
  * mediabunny's, and ffmpeg's once it is told to seek by the file's own timestamps.
  * `keyframeSeekTimesSec` are the times ffmpeg's seek finds the same keyframes by; where it has none,
  * the keyframes' own. `decodeLagSec` is how much later than it is shown a frame can be decoded.
+ *
+ * A file whose edit list ffmpeg plays otherwise than mediabunny (`rawShiftSec` not null) has its video
+ * read with the list ignored, which leaves every frame at its own time on the file's raw clock,
+ * `rawShiftSec` ahead of mediabunny's, and the seek is moved onto that clock. The copy then holds the
+ * frames mediabunny shows: under the list, ffmpeg dropped or repeated frames between several edits,
+ * played an edit at another rate at rate 1 and cut to its length where mediabunny ignores the list,
+ * showed none of an edit of no length, stopped at an edit's end, or, in a fragmented file, moved them
+ * by another offset. Its audio is read again, under its own list as a single reading has it, from the
+ * stretch's start: a trim QuickTime or AVFoundation passes through starts the video's media at the
+ * keyframe before the trim point and the audio's at the trim point, so on the video's raw clock the
+ * audio ends early, and stretches near the end were cut with little or none of it. The two are mapped
+ * by track: the video the shift was read off, and the audio ffmpeg copies when it picks one itself
+ * (see defaultAudioTrackId).
  */
 export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName: string, outName: string): string[] {
-  const { keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec } = timeline;
+  const { keyframeTimestampsSec, keyframeSeekTimesSec, decodeLagSec, rawShiftSec, videoTrackId, audioTrackId } =
+    timeline;
   // Where the seek lands: half way from the time ffmpeg's seek finds the stretch's keyframe by to the
   // time it finds the next one by, or to the stretch's end where that comes first. ffmpeg goes back
   // to the keyframe from a seek anywhere in its GOP, and the copy keeps every packet from there on,
@@ -255,19 +273,37 @@ export function buildCutArgs(window: SampleWindow, timeline: CutTimeline, inName
   const end = window.startSeconds + window.seconds;
   // A stretch not starting on a keyframe is seeked to as it is, which keeps its start in the cut.
   const seek = i < 0 ? window.startSeconds : (seekTime(i) + Math.min(seekTime(i + 1), end)) / 2;
-  return [
-    "-y",
-    // The seek is to a time on the file's own clock, as the stretch's start is, rather than one
-    // counted from the file's first timestamp: a video-only file whose edit list starts the video late
-    // has its first timestamp there, and every cut of it landed that much later than asked.
+  const reading = [
+    // The seek is to a time on the clock the file is read by, as the stretch's start is (moved onto
+    // the raw clock where the list is ignored), rather than one counted from the file's first
+    // timestamp: a video-only file whose edit list starts the video late has its first timestamp
+    // there, and every cut of it landed that much later than asked.
     "-seek_timestamp",
     "1",
     // Ahead of -i, so the seek is a seek: after it, ffmpeg would decode from the start of the
     // file and throw away everything before the stretch asked for.
     "-ss",
-    ffmpegSeconds(seek),
+    ffmpegSeconds(seek + (rawShiftSec ?? 0)),
     "-i",
     inName,
+  ];
+  // The audio's reading, seeked to the stretch's start, to any packet: ffmpeg seeks every track to
+  // where it finds the video's frame, and a keyframe on ffmpeg's playing of these lists can be well
+  // before the stretch. -itsoffset counts its times from the video's seek, as a single reading does.
+  const audio =
+    audioTrackId == null
+      ? []
+      : [
+          ...["-seek2any", "1", "-seek_timestamp", "1", "-ss", ffmpegSeconds(window.startSeconds)],
+          ...["-itsoffset", ffmpegSeconds(window.startSeconds - seek), "-i", inName],
+        ];
+  const maps = [
+    ...["-map", videoTrackId != null ? `0:#${videoTrackId}` : "0:v:0"],
+    ...(audioTrackId == null ? [] : ["-map", `1:#${audioTrackId}?`]),
+  ];
+  return [
+    "-y",
+    ...(rawShiftSec == null ? reading : ["-ignore_editlist", "1", ...reading, ...audio, ...maps]),
     // Counted from the seek. A stream copy stops at the first packet decoded at or after the end, and a
     // file with negative composition offsets decodes some frames after they are shown, so the cut
     // runs on by the most that can be: ended at the stretch's end, it lost the frame shown last inside
