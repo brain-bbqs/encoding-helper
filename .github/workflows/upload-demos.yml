@@ -16,13 +16,27 @@ permissions:
 
 jobs:
   generate-and-upload:
-    runs-on: ubuntu-latest
+    # Pinned rather than ubuntu-latest, together with the ffmpeg below: every demo is encoded here,
+    # and another ffmpeg re-encodes all of them to bytes the app has not been checked against
+    # (ubuntu-latest's 26.04 image installs ffmpeg 8). The published set was made with these.
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v7
 
       - name: Install ffmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+        # The versions chromatic-playwright.yml pins for its fixture. The libraries are pinned too,
+        # because the encode happens in them and the ffmpeg package asks only for "this version or
+        # newer" of each.
+        env:
+          FFMPEG: 7:6.1.1-3ubuntu5
+          X264: 2:0.164.3108+git31e19f9-1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "ffmpeg=$FFMPEG" "libavcodec60=$FFMPEG" "libavdevice60=$FFMPEG" "libavfilter9=$FFMPEG" \
+            "libavformat60=$FFMPEG" "libavutil58=$FFMPEG" "libpostproc57=$FFMPEG" \
+            "libswresample4=$FFMPEG" "libswscale7=$FFMPEG" "libx264-164=$X264"
 
       - name: Generate demo files
         # The source recording is not in the repository; the script fetches it
