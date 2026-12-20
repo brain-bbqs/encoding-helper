@@ -12,6 +12,7 @@ import { readFileSync } from "node:fs";
 import { expect, type Page, type Route } from "@playwright/test";
 import { demoVideoPath } from "../fixtures/demoPaths";
 import { buildFixtureVideo } from "../fixtures/demoVideo";
+import { CORS } from "./helpers";
 
 const ASSETS_URL = "https://api-dandi.emberarchive.org/api/dandisets/000527/versions/draft/assets";
 
@@ -129,9 +130,6 @@ function datasetDescription(): unknown {
     "encoding-helper": { source: "Video_S1.m4v", sessions },
   };
 }
-
-/** Fulfilled responses cross an origin, so every one of them has to say so. */
-const CORS = { "Access-Control-Allow-Origin": "*" };
 
 async function fulfillJson(route: Route, body: unknown): Promise<void> {
   await route.fulfill({ status: 200, headers: CORS, contentType: "application/json", body: JSON.stringify(body) });

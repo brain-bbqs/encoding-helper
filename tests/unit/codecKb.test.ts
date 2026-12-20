@@ -215,9 +215,9 @@ describe("describeCodec", () => {
   });
 });
 
-// mediabunny names no codec it does not decode for, so these are named by the sample entry the app's
-// own parse reads off the track (see sampleEntryCodec): its four-character code, and an mp4v entry's
-// objectTypeIndication after it.
+// mediabunny names only the codecs on its own list (H.264, HEVC, VP8, VP9, AV1 and ProRes among
+// video), so the rest are named by the sample entry the app's own parse reads off the track (see
+// sampleEntryCodec): its four-character code, and an mp4v entry's objectTypeIndication after it.
 describe("describeSampleEntry", () => {
   it.each([
     ...["jpeg", "mjpa", "mjpb", "AVDJ", "dmb1", "mp4v.6c"].map((entry) => [entry, "Motion JPEG"]),

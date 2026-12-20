@@ -153,9 +153,9 @@ describe("loadMediabunnyMetadata", () => {
     );
   });
 
-  // mediabunny names no codec it does not decode for (ffmpeg's QuickTime Motion JPEG, ProRes in some
-  // files, MPEG-2, ...), so the track is named by its sample entry, which the load reads off its own
-  // parse (see sampleEntryCodec).
+  // mediabunny names only the codecs on its own list (H.264, HEVC, VP8, VP9, AV1 and ProRes among
+  // video), not ffmpeg's QuickTime Motion JPEG, MPEG-2 and the rest, so such a track is named by its
+  // sample entry, which the load reads off its own parse (see sampleEntryCodec).
   it("names a codec mediabunny does not by the track's sample entry", async () => {
     const plain = (await loadMediabunnyMetadata(input([track({ kind: "video", codec: null, codecString: null })])))
       .tracks[0];
@@ -187,6 +187,29 @@ describe("loadMediabunnyMetadata", () => {
       ["avc1.640020", "H.264 / AVC"],
       [null, null],
     ]);
+  });
+
+  // The load hands over the place among the audio tracks of the one ffmpeg copies (see
+  // defaultAudioTrackId), which the Inspect tab describes and the builder names the codec of.
+  it("lists the audio track the load chose first among the audio tracks", async () => {
+    const aac = track({ kind: "audio", number: 1 });
+    const pcm = track({ kind: "audio", number: 2, codec: "pcm-s16", codecString: "pcm-s16" });
+    const video = track({ kind: "video" });
+    const meta = await loadMediabunnyMetadata(input([video, aac, pcm]), { number: 1, sampleEntry: null }, 2);
+    expect(meta.tracks.map((t) => [t.kind, t.codec])).toEqual([
+      ["video", "avc"],
+      ["audio", "pcm-s16"],
+      ["audio", "aac"],
+    ]);
+    expect(meta.videoTrack).toBe(video);
+  });
+
+  it("lists the audio tracks as they are where the load gave no place, or one no track has", async () => {
+    const tracks = [track({ kind: "audio", number: 1 }), track({ kind: "audio", number: 2, codec: "opus" })];
+    for (const number of [null, 3]) {
+      const meta = await loadMediabunnyMetadata(input(tracks), null, number);
+      expect(meta.tracks.map((t) => t.codec)).toEqual(["aac", "opus"]);
+    }
   });
 
   it("has no frame rate and no video track for an audio-only file", async () => {

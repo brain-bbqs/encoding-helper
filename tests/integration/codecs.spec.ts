@@ -5,13 +5,11 @@
 // encode writes cannot hold its audio as it is, the builder says that.
 
 import { readFileSync } from "node:fs";
-import { expect, test, type Locator, type Page } from "@playwright/test";
-import { buildMjpegFixtureVideo } from "../fixtures/demoVideo";
+import { expect, test, type Page } from "@playwright/test";
+import { buildMjpegFixtureVideo, FIXTURE_FPS, MJPEG_FIXTURE_SECONDS } from "../fixtures/demoVideo";
+import { CORS, figure } from "./helpers";
 
 const LINK = "https://example.org/data/clip-mjpeg.mov";
-
-/** Fulfilled responses cross an origin, so every one of them has to say so. */
-const CORS = { "Access-Control-Allow-Origin": "*" };
 
 /** Opens the Motion JPEG fixture from a link to it, served whole, as the archive serves a demo. */
 async function openByLink(page: Page): Promise<void> {
@@ -25,23 +23,13 @@ async function openByLink(page: Page): Promise<void> {
   await expect(page.locator("#app")).toBeVisible();
 }
 
-/** The value of the figure labelled `label` in the Inspect card titled `title`. */
-function figure(page: Page, title: string, label: string): Locator {
-  return page
-    .locator("#panel-inspect .section")
-    .filter({ has: page.locator("h2", { hasText: title }) })
-    .locator(".item")
-    .filter({ has: page.locator(`label:text-is("${label}")`) })
-    .locator(".val");
-}
-
 test.describe("a Motion JPEG MOV opened from a link", () => {
   test("is read by its video track, its codec named", async ({ page }) => {
     await openByLink(page);
     await expect(page.locator("#miniName")).toHaveText("clip-mjpeg.mov");
     await expect(figure(page, "Video Track", "Codec")).toHaveText("jpeg");
     await expect(figure(page, "Video Track", "Resolution")).toHaveText("320×240");
-    await expect(figure(page, "Video Track", "Frames")).toHaveText("180");
+    await expect(figure(page, "Video Track", "Frames")).toHaveText(String(MJPEG_FIXTURE_SECONDS * FIXTURE_FPS));
     await expect(page.locator("#panel-inspect .teach-body", { hasText: "Motion JPEG" })).toHaveCount(1);
     await expect(figure(page, "Audio Track", "Codec")).toHaveText("pcm-s16");
   });

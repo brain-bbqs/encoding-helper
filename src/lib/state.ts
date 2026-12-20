@@ -143,7 +143,8 @@ export function videoTrackInfo(): TrackInfo | null {
   return state.tracks?.find((t) => t.kind === "video") ?? null;
 }
 
-/** The loaded file's audio track, or null before a file is open or when it has none. */
+/** The loaded file's audio track, the one ffmpeg copies (listed first among the audio tracks, see
+ * loadMediabunnyMetadata), or null before a file is open or when it has none. */
 export function audioTrackInfo(): TrackInfo | null {
   return state.tracks?.find((t) => t.kind === "audio") ?? null;
 }

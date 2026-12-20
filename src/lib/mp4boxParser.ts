@@ -234,13 +234,17 @@ export interface ChosenVideoTrack {
   /**
    * Whether mp4box lists it among the file's video tracks, which it does for the sample entries it
    * parses: H.264, HEVC, VP8 and VP9, AV1 and JPEG 2000 (`mjp2`), every codec a browser decodes among
-   * them. Copied stretches of any other go into a MOV (see AppState.cutContainer).
+   * them. Copied stretches of any other but an MP4's own `mp4v` go into a MOV (see cutContainerFor).
    */
   listed: boolean;
   /** Its place among the file's video tracks (handler `vide`) in the moov's order, counting from 1,
    * which is the number mediabunny gives the same track; null where the moov does not show it. */
   number: number | null;
 }
+
+/** What ffmpeg adds to a video track's score where the file marks it to be played (see
+ * chooseVideoTrack). */
+const MARKED_SCORE = 5_000_000;
 
 /**
  * The video track the tabs read: the one ffmpeg picks to copy and encode when it picks by itself, so
@@ -253,10 +257,11 @@ export interface ChosenVideoTrack {
  * its chapters (`chap`, QuickTime's chapter images) is never one: ffmpeg reads it as a picture attached
  * to the file, not as a stream to encode.
  *
- * Of those, the first the file marks to be played (its header's "enabled" flag, which ffmpeg reads as
- * the default), else the first; mp4box's own come ahead of the rest, so where the file marks an H.264
- * track and a Motion JPEG one alike, the H.264 one is read, as it was before the others were read at
- * all. ffmpeg also weighs a track's picture size, which decides only between tracks marked alike.
+ * Of those, the one ffmpeg scores highest, as its command line does in FFmpeg 5.1 and 6.1 alike: its
+ * picture's width times its height, and 5,000,000 more where the file marks it to be played (its
+ * header's "enabled" flag, which ffmpeg reads as the default), the first in the moov taking a tie.
+ * So the larger picture is read of two tracks marked alike, and one millions of pixels larger than
+ * the track the file marks is read in its place.
  */
 export function chooseVideoTrack(mp4boxFile: ISOFile, info: MP4BoxInfo): ChosenVideoTrack | null {
   const traks = mp4boxFile.moov?.traks ?? [];
@@ -278,11 +283,49 @@ export function chooseVideoTrack(mp4boxFile: ISOFile, info: MP4BoxInfo): ChosenV
     if (id == null || !timescale || !trak.samples?.length || listed.some((l) => l.id === id)) return [];
     return [{ id, timescale, listed: false, trak }];
   });
-  const candidates = [...listed, ...others].filter((c) => !chapters.has(c.id));
-  const chosen = candidates.find((c) => ((c.trak?.tkhd?.flags ?? 0) & 1) === 1) ?? candidates.at(0);
+  // In the moov's order, which ffmpeg numbers its streams in.
+  const place = (trak: MP4BoxTrak | undefined): number => (trak ? videoTraks.indexOf(trak) : -1);
+  const candidates = [...listed, ...others]
+    .filter((c) => !chapters.has(c.id))
+    .sort((a, b) => place(a.trak) - place(b.trak));
+  const score = (trak: MP4BoxTrak | undefined): number =>
+    pictureArea(trak) + (((trak?.tkhd?.flags ?? 0) & 1) === 1 ? MARKED_SCORE : 0);
+  let chosen = candidates.at(0);
+  for (const c of candidates) if (score(c.trak) > score(chosen?.trak)) chosen = c;
   if (!chosen) return null;
-  const place = chosen.trak ? videoTraks.indexOf(chosen.trak) : -1;
-  return { id: chosen.id, timescale: chosen.timescale, listed: chosen.listed, number: place < 0 ? null : place + 1 };
+  return {
+    id: chosen.id,
+    timescale: chosen.timescale,
+    listed: chosen.listed,
+    number: trackNumber(mp4boxFile, chosen.id),
+  };
+}
+
+/**
+ * The picture size ffmpeg weighs a video track by, its width times its height, as its sample entry
+ * gives them: mp4box reads them off an entry it parses, and keeps them sixteen bytes into the bytes of
+ * one it does not (see MP4BoxSampleEntry.data). None where the entry gives none.
+ */
+function pictureArea(trak: MP4BoxTrak | undefined): number {
+  const entry = trak?.mdia?.minf?.stbl?.stsd?.entries?.[0];
+  if (entry?.width != null && entry.height != null) return entry.width * entry.height;
+  const data = entry?.data;
+  if (!data || data.byteLength < 20) return 0;
+  const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
+  return view.getUint16(16) * view.getUint16(18);
+}
+
+/**
+ * Track `trackId`'s place among the file's tracks of its kind (by its handler: `vide`, `soun`, ...)
+ * in the moov's order, counting from 1, which is the number mediabunny gives the same track; null for
+ * a track the moov does not hold.
+ */
+export function trackNumber(mp4boxFile: ISOFile, trackId: number): number | null {
+  const traks = mp4boxFile.moov?.traks ?? [];
+  const trak = traks.find((t) => t.tkhd?.track_id === trackId);
+  if (!trak) return null;
+  const kind = traks.filter((t) => t.mdia?.hdlr?.handler === trak.mdia?.hdlr?.handler);
+  return kind.indexOf(trak) + 1;
 }
 
 /**
@@ -299,8 +342,9 @@ export function sampleEntryCodec(mp4boxFile: ISOFile, trackId: number): string |
   return objectType == null ? entry.type : `${entry.type}.${objectType.toString(16).padStart(2, "0")}`;
 }
 
-/** How many bytes a visual sample entry's own fields take ahead of its boxes, past the eight bytes of
- * its header that mp4box keeps out of an unparsed entry's data (ISO/IEC 14496-12 VisualSampleEntry). */
+/** How many bytes a visual sample entry's own fields take ahead of its boxes, past the eight every
+ * sample entry starts with, which mp4box keeps out of an unparsed entry's data (see
+ * MP4BoxSampleEntry.data; ISO/IEC 14496-12 VisualSampleEntry). */
 const VISUAL_ENTRY_FIELDS = 70;
 
 /** The objectTypeIndication an `mp4v` entry's `esds` names, read off the entry's bytes after its

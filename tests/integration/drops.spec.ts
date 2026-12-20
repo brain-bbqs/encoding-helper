@@ -3,8 +3,14 @@
 // have. The unit tests in tests/unit/fileLoading.test.ts cover which drags the page cancels.
 
 import { expect, test, type Locator, type Page } from "@playwright/test";
-import { buildFixtureVideo, buildFragmentedFixtureVideo, buildMjpegFixtureVideo } from "../fixtures/demoVideo";
+import {
+  buildFixtureVideo,
+  buildFragmentedFixtureVideo,
+  buildMjpegFixtureVideo,
+  MJPEG_FIXTURE_SECONDS,
+} from "../fixtures/demoVideo";
 import { gotoDemos, loadDemo, REFERENCE_FILE_NAME } from "./demoArchive";
+import { figure } from "./helpers";
 
 /** What CDP's Input.dispatchDragEvent carries: the drag's data and the operations its source allows. */
 interface DragData {
@@ -80,14 +86,8 @@ async function dropFile(page: Page, file: string): Promise<void> {
 }
 
 /** The Duration the Inspect tab's overview states. */
-function overviewDuration(page: Page) {
-  const overview = page
-    .locator("#panel-inspect .section")
-    .filter({ has: page.locator("h2", { hasText: "Video Container Overview" }) });
-  return overview
-    .locator(".item")
-    .filter({ has: page.locator('label:text-is("Duration")') })
-    .locator(".val");
+function overviewDuration(page: Page): Locator {
+  return figure(page, "Video Container Overview", "Duration");
 }
 
 /** The Reencode tab's sample picker, once the tab is open. */
@@ -139,7 +139,7 @@ test.describe("dropping onto the page", () => {
     await dropFile(page, buildMjpegFixtureVideo());
     await expect(page.locator("#miniName")).toHaveText("demo-mjpeg.mov");
     await expect(page.locator("#errorMsg")).toBeHidden();
-    await expect(overviewDuration(page)).toHaveText(/^6\.0\d\d s$/);
+    await expect(overviewDuration(page)).toHaveText(new RegExp(`^${MJPEG_FIXTURE_SECONDS}\\.0\\d\\d s$`));
   });
 
   test("puts a link dropped on the URL box into the box", async ({ page }) => {

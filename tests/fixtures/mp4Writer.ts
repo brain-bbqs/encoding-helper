@@ -94,7 +94,8 @@ function fourCc(type: string): number[] {
 
 const zeros = (n: number): number[] => new Array<number>(n).fill(0);
 
-function box(type: string, ...parts: Part[]): Bytes {
+/** A box of `type` around `parts`. */
+export function box(type: string, ...parts: Part[]): Bytes {
   const body = concat(parts);
   return concat([u32(8 + body.length), fourCc(type), body]);
 }
@@ -142,6 +143,10 @@ export interface Mp4Track {
   /** The objectTypeIndication an `mp4v` entry's `esds` gives, which is what names its codec: 0x20 for
    * MPEG-4 Part 2 (unless given), 0x6c for Motion JPEG, 0x61 for MPEG-2, and so on. */
   objectType?: number;
+  /** A video track's picture size, as its sample entry and its header give it: 64 by 64 unless given.
+   * An `avc1` entry's decoder configuration says 64 by 64 whatever this is. */
+  width?: number;
+  height?: number;
   /** Whether its header marks it to be played, which is how ffmpeg picks among tracks of a kind; true
    * unless given. */
   enabled?: boolean;
@@ -170,12 +175,29 @@ function sampleBytes(sync: boolean): number[] {
   return [...u32(SAMPLE_BYTES - 4), sync ? 0x65 : 0x41, ...zeros(SAMPLE_BYTES - 5)];
 }
 
+/** How an `esds` box is written beyond the codec it names (see esds). */
+export interface EsdsOptions {
+  /** The ES descriptor's flags, each followed by the field it adds: 0x80 the id of a stream it
+   * depends on, 0x40 a URL (three letters long here), 0x20 the id of its OCR stream. None unless given. */
+  flags?: number;
+  /** How many bytes each descriptor's length is written in, 1 to 4 as the format allows: 1 unless
+   * given, the bytes ahead of the last saying only that more follow. */
+  lengthBytes?: number;
+}
+
 /** An `esds` box naming `objectType` as the stream's objectTypeIndication: an ES descriptor holding a
  * decoder configuration descriptor (a visual stream, no buffer, no rates) and the SL descriptor. */
-function esds(objectType: number): Bytes {
-  const decoderConfig = [0x04, 13, objectType, 0x11, ...zeros(3), ...zeros(8)];
-  const sl = [0x06, 1, 0x02];
-  return fullBox("esds", 0, 0, [0x03, 3 + decoderConfig.length + sl.length, ...u16(1), 0, ...decoderConfig, ...sl]);
+export function esds(objectType: number, { flags = 0, lengthBytes = 1 }: EsdsOptions = {}): Bytes {
+  const length = (n: number): number[] => [...new Array<number>(lengthBytes - 1).fill(0x80), n];
+  const fields = [
+    ...(flags & 0x80 ? u16(2) : []),
+    ...(flags & 0x40 ? [3, ...fourCc("abc")] : []),
+    ...(flags & 0x20 ? u16(3) : []),
+  ];
+  const decoderConfig = [0x04, ...length(13), objectType, 0x11, ...zeros(3), ...zeros(8)];
+  const sl = [0x06, ...length(1), 0x02];
+  const es = [...u16(1), flags, ...fields, ...decoderConfig, ...sl];
+  return fullBox("esds", 0, 0, [0x03, ...length(es.length), ...es]);
 }
 
 /** The video sample entry `track` asks for: avc1 with x264's decoder configuration, an mp4v with the
@@ -188,8 +210,8 @@ function visualEntry(track: Mp4Track): Bytes {
     zeros(6),
     u16(1), // data_reference_index
     zeros(16),
-    u16(WIDTH),
-    u16(HEIGHT),
+    u16(track.width ?? WIDTH),
+    u16(track.height ?? HEIGHT),
     u32(0x00480000), // 72 dpi across
     u32(0x00480000), // and down
     zeros(4),
@@ -277,8 +299,8 @@ function trak(
     u16(audio ? 0x100 : 0),
     zeros(2),
     MATRIX,
-    u32(audio ? 0 : WIDTH << 16),
-    u32(audio ? 0 : HEIGHT << 16),
+    u32(audio ? 0 : (track.width ?? WIDTH) << 16),
+    u32(audio ? 0 : (track.height ?? HEIGHT) << 16),
   );
   return box("trak", tkhd, tref, elst, mdia);
 }

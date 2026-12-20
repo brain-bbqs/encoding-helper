@@ -9,7 +9,13 @@
 import { ALL_FORMATS, BlobSource, Input } from "mediabunny";
 import { describe, expect, it } from "vitest";
 import { loadMediabunnyMetadata } from "../../src/lib/mediabunnyMeta";
-import { chooseVideoTrack, extractSampleAnalysis, sampleEntryCodec } from "../../src/lib/mp4boxParser";
+import {
+  chooseVideoTrack,
+  defaultAudioTrackId,
+  extractSampleAnalysis,
+  sampleEntryCodec,
+  trackNumber,
+} from "../../src/lib/mp4boxParser";
 import { FRAME_TICKS, type Mp4Options, TIMESCALE, writeVideoMp4 } from "../fixtures/mp4Writer";
 import { mp4File, parseMp4 } from "./helpers/mp4Files";
 
@@ -28,18 +34,20 @@ async function chosen(options: Mp4Options) {
   return chooseVideoTrack(mp4boxFile, info);
 }
 
-/** What the load reads off mediabunny for the file `options` write, its video track chosen as the
- * load chooses it. */
+/** What the load reads off mediabunny for the file `options` write, its video and audio tracks chosen
+ * as the load chooses them. */
 async function metadata(options: Mp4Options) {
   const bytes = writeVideoMp4(undefined, options);
   const { mp4boxFile, info } = await parseMp4(mp4File(bytes));
   const video = chooseVideoTrack(mp4boxFile, info);
+  const audio = defaultAudioTrackId(mp4boxFile);
   const input = new Input({ source: new BlobSource(mp4File(bytes)), formats: ALL_FORMATS });
   try {
-    return await loadMediabunnyMetadata(input, {
-      number: video?.number ?? null,
-      sampleEntry: video ? sampleEntryCodec(mp4boxFile, video.id) : null,
-    });
+    return await loadMediabunnyMetadata(
+      input,
+      { number: video?.number ?? null, sampleEntry: video ? sampleEntryCodec(mp4boxFile, video.id) : null },
+      audio == null ? null : trackNumber(mp4boxFile, audio),
+    );
   } finally {
     input.dispose();
   }
@@ -80,14 +88,27 @@ describe("the video track a file is read by", () => {
     expect(disabledSecond).toMatchObject({ id: 1, listed: false });
   });
 
-  // Where both are marked, the one mp4box lists is kept, which is the one the file was read by before
-  // the others were.
-  it("is the track mp4box lists where the file marks both", async () => {
+  // ffmpeg scores a track by its picture's area, and 5,000,000 more where the file marks it to be
+  // played, keeping the first of those it scores alike: mp4box listing one of them or not has no say.
+  it("is the first of tracks marked alike and alike in size, whichever mp4box lists", async () => {
     expect(await chosen({ tracks: [{ kind: "video", entry: "jpeg" }, { kind: "video" }] })).toEqual({
-      id: 2,
+      id: 1,
       timescale: TIMESCALE,
-      listed: true,
-      number: 2,
+      listed: false,
+      number: 1,
+    });
+  });
+
+  it("is the larger picture of tracks marked alike", async () => {
+    const larger = await chosen({ tracks: [{ kind: "video" }, { kind: "video", entry: "jpeg", width: 128 }] });
+    expect(larger).toEqual({ id: 2, timescale: TIMESCALE, listed: false, number: 2 });
+  });
+
+  it("is a picture millions of pixels larger than the track the file marks to be played", async () => {
+    const big = { kind: "video" as const, entry: "jpeg", enabled: false, width: 3840, height: 2160 };
+    expect(await chosen({ tracks: [{ kind: "video" }, big] })).toMatchObject({ id: 2, listed: false });
+    expect(await chosen({ tracks: [{ kind: "video" }, { ...big, width: 1920, height: 1080 }] })).toMatchObject({
+      id: 1,
     });
   });
 
@@ -168,8 +189,9 @@ describe("the sample lists the parse builds", () => {
 });
 
 describe("what mediabunny reads of the chosen track", () => {
-  // mediabunny names no codec it does not decode for, which left the Inspect tab with "unknown" and
-  // the panes with "this browser cannot decode this video's codec".
+  // mediabunny names only the codecs on its own list (H.264, HEVC, VP8, VP9, AV1 and ProRes among
+  // video), which left the Inspect tab with "unknown" for the rest and the panes with "this browser
+  // cannot decode this video's codec".
   it("names a codec mediabunny does not by its sample entry", async () => {
     const meta = await metadata(MJPEG_MOV);
     const video = meta.tracks.find((t) => t.kind === "video");
@@ -188,6 +210,19 @@ describe("what mediabunny reads of the chosen track", () => {
     const meta = await metadata({});
     expect(meta.tracks[0]).toMatchObject({ codec: "avc", codecString: "avc1.64000a" });
     expect(meta.tracks[0].codecInfo?.family).toBe("H.264 / AVC");
+  });
+
+  // ffmpeg copies the audio track the file marks to be played, which is the one the Inspect tab has to
+  // describe and the builder name the codec of: both read the first audio track listed.
+  it("lists the audio track ffmpeg copies first among the audio tracks", async () => {
+    const meta = await metadata({
+      tracks: [{ kind: "video" }, { kind: "audio", entry: "ulaw", enabled: false }, { kind: "audio" }],
+    });
+    expect(meta.tracks.map((t) => [t.kind, t.codec])).toEqual([
+      ["video", "avc"],
+      ["audio", "pcm-s16"],
+      ["audio", "ulaw"],
+    ]);
   });
 
   // The Inspect tab, the panes and the frame rate all read the first video track listed, which has

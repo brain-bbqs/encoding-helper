@@ -407,10 +407,11 @@ export interface AppState {
   audioFitsMp4: boolean;
   /**
    * The container a stretch is copied out of the source into ahead of its encodes (see segmentRun's
-   * cutSnippets): an MP4 where mp4box lists the video track (see ChosenVideoTrack.listed) and the audio
-   * fits one, and a MOV where either may not. ffmpeg's MP4 muxer refuses ProRes, DNxHR, PCM, G.711 and
-   * more, all of which its MOV muxer takes. FLAC goes into neither (the MOV muxer refuses it, and
-   * FFmpeg 5.1 writes it into an MP4 only as an experimental feature), so such a file's cuts fail.
+   * cutSnippets): an MP4 where the video and the audio both fit one, and a MOV where either may not
+   * (see cutContainerFor). ffmpeg's MP4 muxer refuses ProRes, DNxHR, PCM, G.711 and more, all of which
+   * its MOV muxer takes, and its MOV muxer refuses the Opus and Vorbis an MP4 holds. FLAC goes into
+   * neither (the MOV muxer refuses it, and FFmpeg 5.1 writes it into an MP4 only as an experimental
+   * feature), so such a file's cuts fail.
    */
   cutContainer: "mp4" | "mov";
   seekResults: SeekResult[] | null;

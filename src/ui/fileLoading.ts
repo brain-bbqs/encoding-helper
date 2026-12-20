@@ -10,7 +10,7 @@ import { readSrcFromUrl, writeSrcToUrl } from "../lib/appUrl";
 import { resetIcon } from "@brain-bbqs/ui";
 import { ChunkedSource } from "../lib/chunkedSource";
 import { carriesFiles, refuseStrayFileDrops } from "../lib/fileDrags";
-import { mp4HoldsAudio } from "../lib/coreCodecs";
+import { cutContainerFor, mp4HoldsAudio } from "../lib/coreCodecs";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { loadMediabunnyMetadata } from "../lib/mediabunnyMeta";
 import {
@@ -25,6 +25,7 @@ import {
   nalLayout,
   parseWithMp4Box,
   sampleEntryCodec,
+  trackNumber,
   withoutKeyframes,
 } from "../lib/mp4boxParser";
 import type { NalLayout } from "../lib/nalUnits";
@@ -218,10 +219,12 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     stillWanted();
     const mbSource = mediabunnySource(mb, media, zeroBasedStssPatch(mp4boxFile, videoTrackId));
     unclaimed = new mb.Input({ source: mbSource, formats: mb.ALL_FORMATS });
-    const meta = await loadMediabunnyMetadata(unclaimed, {
-      number: video.number,
-      sampleEntry: sampleEntryCodec(mp4boxFile, videoTrackId),
-    });
+    const videoEntry = sampleEntryCodec(mp4boxFile, videoTrackId);
+    const meta = await loadMediabunnyMetadata(
+      unclaimed,
+      { number: video.number, sampleEntry: videoEntry },
+      audioTrackId == null ? null : trackNumber(mp4boxFile, audioTrackId),
+    );
     // Cut short where the frames stop being readable, so no tab samples, seeks or encodes past it:
     // mediabunny counts the frames after it, which no reader decodes. It is past zero and has a frame
     // shown before it (see nothingReadable), so what is left is more than no time.
@@ -251,7 +254,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.videoTrackId = videoTrackId;
     state.audioTrackId = audioTrackId;
     state.audioFitsMp4 = audioFitsMp4;
-    state.cutContainer = video.listed && audioFitsMp4 ? "mp4" : "mov";
+    state.cutContainer = cutContainerFor({ listed: video.listed, entry: videoEntry }, audioFitsMp4);
     state.declaredVideoBitrate = declaredVideoBitrate;
     state.videoTrack = meta.videoTrack;
     state.originalUndecodable = read.undecodable;

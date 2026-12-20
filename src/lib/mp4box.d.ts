@@ -46,9 +46,14 @@ declare module "mp4box" {
    */
   export interface MP4BoxSampleEntry {
     type?: string;
-    /** The entry's bytes after its eight-byte header, which mp4box keeps for an entry it does not
-     * parse (`jpeg`, `mp4v`, `sowt`, ...): a picture's or a sound's fields, then the boxes after them. */
+    /** The entry's bytes after its box header and the eight every sample entry starts with (six
+     * reserved, then its data reference index), which mp4box keeps for an entry it does not parse
+     * (`jpeg`, `mp4v`, `sowt`, ...): a picture's or a sound's fields, then the boxes after them. A
+     * picture's width and height are 16 bytes in. */
     data?: Uint8Array;
+    /** The picture's size, which mp4box reads off a visual entry it parses. */
+    width?: number;
+    height?: number;
     btrt?: MP4BoxBitRateBox;
     /** The H.264 decoder configuration, and how many bytes (less one) give each NAL unit's length. */
     avcC?: { lengthSizeMinusOne?: number };

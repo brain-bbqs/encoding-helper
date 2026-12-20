@@ -23,7 +23,8 @@ const FIXTURE_PATH = join(FIXTURE_DIR, "demo-reference.mp4");
 /** The fixture's length, which the bitrate plot's one-window-per-second binning is read against. */
 export const FIXTURE_SECONDS = 30;
 
-const FIXTURE_FPS = 30;
+/** The fixtures' frame rate. */
+export const FIXTURE_FPS = 30;
 
 /** Builds the fixture if it is not already there, and returns its path. */
 export function buildFixtureVideo(): string {

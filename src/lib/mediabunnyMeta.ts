@@ -60,12 +60,15 @@ async function describeTrack(t: InputTrack, sampleEntry: string | null): Promise
 /**
  * Everything the app reads off `input`. The video track the tabs read is `video`'s, found by its place
  * among the video tracks, else the first: mediabunny's own primary track is not always the one ffmpeg
- * encodes, which the load's choice is (see chooseVideoTrack). It is listed first among the video
- * tracks in `tracks`, which every tab finds it by (see videoTrackInfo); the kinds keep their order.
+ * encodes, which the load's choice is (see chooseVideoTrack). The audio track they read is the one at
+ * `audioNumber` among the audio tracks (counting from 1, as mediabunny does), else the first: the one
+ * ffmpeg copies (see defaultAudioTrackId). Each is listed first among its kind in `tracks`, which every
+ * tab finds it by (see videoTrackInfo and audioTrackInfo); the kinds keep their order.
  */
 export async function loadMediabunnyMetadata(
   input: Input,
   video: ParsedVideoTrack | null = null,
+  audioNumber: number | null = null,
 ): Promise<MediabunnyMetadata> {
   const [format, mimeType, duration, tracks, tags] = await Promise.all([
     input.getFormat(),
@@ -75,17 +78,17 @@ export async function loadMediabunnyMetadata(
     input.getMetadataTags(),
   ]);
   const videos = tracks.filter((t) => t.isVideoTrack());
+  const audios = tracks.filter((t) => t.isAudioTrack());
   const videoTrack = videos.find((t) => t.number === video?.number) ?? videos.at(0) ?? null;
-  // The chosen track and the first video track trade places, which leaves every other where it was.
-  const first = videos.at(0);
-  const swap = new Map<InputTrack, InputTrack>(
-    videoTrack && first
-      ? [
-          [first, videoTrack],
-          [videoTrack, first],
-        ]
-      : [],
-  );
+  const audioTrack = audios.find((t) => t.number === audioNumber) ?? audios.at(0);
+  // Each chosen track and the first of its kind trade places, which leaves every other where it was.
+  const swap = new Map<InputTrack, InputTrack>();
+  for (const [chosen, first] of [
+    [videoTrack, videos.at(0)],
+    [audioTrack, audios.at(0)],
+  ]) {
+    if (chosen && first) swap.set(first, chosen).set(chosen, first);
+  }
   const ordered = tracks.map((t) => swap.get(t) ?? t);
 
   const result: MediabunnyMetadata = {

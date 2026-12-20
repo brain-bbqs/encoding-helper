@@ -57,14 +57,10 @@ const parsed = vi.hoisted(
   }),
 );
 
-// The pure readings of the parse (the frame list, the audio track, the NAL layout) are the real ones,
-// over whatever stand-in for mp4box's file a test hands back.
-vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("../../src/lib/mp4boxParser")>()),
-  parseWithMp4Box,
-  extractBoxTree: () => [{ type: "moov", start: 0, size: 100, children: [] }],
-  detectFaststart: () => true,
-  extractSampleAnalysis: () => ({
+/** The parse's reading of the video track's samples, out of `parsed`, recording which track it was
+ * asked to read and by what clock. */
+const extractSampleAnalysis = vi.hoisted(() =>
+  vi.fn<(file: unknown, trackId: number, timescale: number) => object>(() => ({
     samples: parsed.samples,
     gopLengths: [1],
     hasBFrames: true,
@@ -76,7 +72,17 @@ vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
     // Not the samples' own times, so whether the load kept the parse's list or worked one out shows.
     frameTimesSec: [0, 0.5],
     rawShiftSec: parsed.rawShiftSec,
-  }),
+  })),
+);
+
+// The pure readings of the parse (the frame list, the audio track, the NAL layout) are the real ones,
+// over whatever stand-in for mp4box's file a test hands back.
+vi.mock("../../src/lib/mp4boxParser", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/mp4boxParser")>()),
+  parseWithMp4Box,
+  extractBoxTree: () => [{ type: "moov", start: 0, size: 100, children: [] }],
+  detectFaststart: () => true,
+  extractSampleAnalysis,
   extractDeclaredBitrate: () => ({ avgBitrate: 500_000, maxBitrate: 500_000 }),
 }));
 
@@ -803,18 +809,24 @@ describe("what the load reads off the video's packets", () => {
   });
 });
 
+/** A track of a stand-in for mp4box's parse: number `id`, holding what `handler` says under the sample
+ * entry `type`, marked to be played unless `flags` says otherwise. */
+function parsedTrak(id: number, handler: string, type: string, flags = 3) {
+  return {
+    tkhd: { track_id: id, flags },
+    mdia: { hdlr: { handler }, mdhd: { timescale: 15360 }, minf: { stbl: { stsd: { entries: [{ type }] } } } },
+    samples: [{}],
+  };
+}
+
 /**
  * A parse of a file whose track 1 holds video under the sample entry `video`, listed by mp4box as
  * video or not (`listed`), beside an audio track 2 under the sample entry `audio` where there is one.
  */
 function parseOf(video: string, listed: boolean, audio?: string): void {
-  const trak = (id: number, handler: string, type: string) => ({
-    tkhd: { track_id: id, flags: 3 },
-    mdia: { hdlr: { handler }, mdhd: { timescale: 15360 }, minf: { stbl: { stsd: { entries: [{ type }] } } } },
-    samples: [{}],
-  });
+  const traks = [parsedTrak(1, "vide", video), ...(audio ? [parsedTrak(2, "soun", audio)] : [])];
   parseWithMp4Box.mockResolvedValue({
-    mp4boxFile: { moov: { traks: [trak(1, "vide", video), ...(audio ? [trak(2, "soun", audio)] : [])] } },
+    mp4boxFile: { moov: { traks } },
     info: { videoTracks: listed ? [{ id: 1, timescale: 15360 }] : [] },
   });
 }
@@ -832,18 +844,38 @@ describe("a video track mp4box lists none for", () => {
     expect([state.videoTrackId, state.audioTrackId]).toEqual([1, 2]);
   });
 
+  // Its samples are timed in its own ticks, which mp4box gives only for the tracks it lists.
+  it("reads its samples by its own clock", async () => {
+    parseOf("jpeg", false);
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    expect(extractSampleAnalysis).toHaveBeenCalledExactlyOnceWith(expect.anything(), 1, 15360);
+  });
+
   // mediabunny reads the same track, and names its codec by its sample entry where it has no name
   // for it (see loadMediabunnyMetadata).
   it("tells mediabunny which video track it is, and what its sample entry calls its codec", async () => {
     parseOf("jpeg", false);
     await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
-    expect(loadMediabunnyMetadata).toHaveBeenCalledWith(state.input, { number: 1, sampleEntry: "jpeg" });
+    expect(loadMediabunnyMetadata).toHaveBeenCalledWith(state.input, { number: 1, sampleEntry: "jpeg" }, null);
+  });
+});
+
+// The audio ffmpeg copies is the one the file marks to be played (see defaultAudioTrackId), which the
+// builder's note names the codec of and the Inspect tab describes: mediabunny is told which it is.
+describe("the audio track a file is read by", () => {
+  it("is the one ffmpeg copies, which mediabunny is told the place of among the audio tracks", async () => {
+    const traks = [parsedTrak(1, "vide", "jpeg"), parsedTrak(2, "soun", "mp4a", 2), parsedTrak(3, "soun", "sowt")];
+    parseWithMp4Box.mockResolvedValue({ mp4boxFile: { moov: { traks } }, info: { videoTracks: [] } });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
+    expect([state.audioTrackId, state.audioFitsMp4]).toEqual([3, false]);
+    expect(loadMediabunnyMetadata).toHaveBeenCalledWith(state.input, { number: 1, sampleEntry: "jpeg" }, 2);
   });
 });
 
 // Every encode writes an MP4, which cannot hold the PCM or G.711 a MOV can (see mp4HoldsAudio), so such
-// audio is encoded to AAC rather than copied; and a stretch is copied out of the source into a MOV,
-// which takes the ProRes, PCM and the like an MP4 does not, wherever the video or the audio may be one.
+// audio is encoded to AAC rather than copied; and a stretch is copied out of the source into an MP4
+// where both its video and its audio fit one, and into a MOV, which takes the ProRes, PCM and the like
+// an MP4 does not, otherwise (see cutContainerFor).
 describe("where the file's audio and its cut stretches can go", () => {
   it.each([
     {
@@ -858,6 +890,9 @@ describe("where the file's audio and its cut stretches can go", () => {
     { case: "PCM in a MOV", video: "avc1", listed: true, audio: "sowt", fits: false, cut: "mov" },
     { case: "G.711 in a MOV", video: "avc1", listed: true, audio: "ulaw", fits: false, cut: "mov" },
     { case: "video mp4box lists none for", video: "jpeg", listed: false, audio: "mp4a", fits: true, cut: "mov" },
+    // An MP4 holds MPEG-4 Part 2 (under `mp4v`) and Opus alike, and ffmpeg's MOV muxer refuses Opus.
+    { case: "MPEG-4 Part 2 beside Opus", video: "mp4v", listed: false, audio: "Opus", fits: true, cut: "mp4" },
+    { case: "MPEG-4 Part 2 beside PCM", video: "mp4v", listed: false, audio: "sowt", fits: false, cut: "mov" },
   ])("is read for $case", async ({ video, listed, audio, fits, cut }) => {
     parseOf(video, listed, audio);
     await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile("clip.mov"));
