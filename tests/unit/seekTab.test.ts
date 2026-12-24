@@ -831,6 +831,29 @@ describe("renderGopStructure", () => {
     expect(note).not.toContain("decode times");
   });
 
+  // Intra refresh, or I-frames that carry no recovery point: the file marks keyframes, only not ones a
+  // decoder can start on.
+  it("says a decoder cannot start on the keyframes of a file whose table was emptied for that", () => {
+    state.samples = Array.from({ length: 90 }, () => sample(0, 1));
+    state.keyframesUnstartable = true;
+    const why =
+      "This file marks keyframes that a decoder cannot start on: the picture there is rebuilt over the next " +
+      "frames (intra refresh) or depends on earlier ones. So its GOPs are not measured, and the seeking test " +
+      "reports no keyframe distances.";
+    const panel = renderTab();
+    expect(gridValue(panel, "Keyframes")).toBe("–");
+    const teach = panel.querySelectorAll(".teach");
+    expect(teach).toHaveLength(3);
+    expect(teach[0].textContent).toContain(`${why} Its decode times still show what a seek costs.`);
+    expect(teach[0].textContent).not.toContain("does not mark its keyframes");
+
+    // Nothing of decode times where the seeking test cannot run.
+    state.originalUndecodable = BROWSER_CANNOT_START;
+    const note = renderTab().querySelectorAll(".teach")[0].textContent;
+    expect(note).toContain(why);
+    expect(note).not.toContain("decode times");
+  });
+
   it("says nothing about unmarked keyframes for a file that has them", () => {
     state.gopLengths = [30, 30, 30];
     const teach = Array.from(renderTab().querySelectorAll(".teach")).map((t) => t.textContent ?? "");

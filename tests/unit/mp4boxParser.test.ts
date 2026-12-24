@@ -182,6 +182,15 @@ describe("framesDecodedFrom", () => {
     expect(framesDecodedFrom(samples([2, 0, 1, 5, 3, 4]), { index: 0, open: false })).toHaveLength(6);
   });
 
+  // An intra refresh whose picture comes whole on a B-frame others refer to (shown third): the P-frame
+  // decoded before it (shown fifth) is handed over too, being shown after it. ffmpeg 6.1.1 did so on 4
+  // of 99 x264 streams begun on a gradual recovery point.
+  it("keeps a frame decoded before an open start and shown after it", () => {
+    expect(framesDecodedFrom(samples([0, 4, 2, 1, 3, 6, 5]), { index: 2, open: true })).toEqual(
+      [2, 3, 4, 5, 6].map((s) => s / 30),
+    );
+  });
+
   // Two frames at one time cannot be told apart by it, so no stretch can be placed among them.
   it("gives no frames at all where two share a time", () => {
     expect(framesDecodedFrom(samples([0, 1, 1, 2]), { index: 0, open: false })).toEqual([]);

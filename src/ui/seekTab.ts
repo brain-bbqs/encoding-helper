@@ -6,7 +6,13 @@
 import { errorMessage } from "@brain-bbqs/utils";
 import { button, h, svgEl } from "@brain-bbqs/ui";
 import { badgeEl, dataTable, factGrid, fold, section, teachBox } from "../lib/dom";
-import { GOP_TEACH, gopRunNote, keyframesUnmarkedNote, SEEK_TEST_INTRO } from "../lib/explainers";
+import {
+  GOP_TEACH,
+  gopRunNote,
+  keyframesUnmarkedNote,
+  keyframesUnstartableNote,
+  SEEK_TEST_INTRO,
+} from "../lib/explainers";
 import { FALLBACK_FPS, fmtMs, NO_VALUE } from "../lib/format";
 import { ensureMediabunny } from "../lib/mediabunny";
 import { nearestKeyframeAtOrBefore } from "../lib/mp4boxParser";
@@ -66,7 +72,7 @@ export function gopRows(): FactRow[] {
   return [
     { label: "Total Frames", value: state.samples.length.toLocaleString() },
     // A file with no GOPs has no keyframes to count, and no average, shortest or longest GOP, rather
-    // than none or one of zero frames: its keyframes are unmarked rather than absent.
+    // than none or one of zero frames: its keyframes are unmarked, or ones no decoder can start on.
     { label: "Keyframes", value: range ? state.gopLengths.length.toLocaleString() : NO_VALUE },
     { label: "Avg GOP", value: range ? describeAvgGop(avgGop, fps) : NO_VALUE },
     { label: "Min / Max GOP", value: range ? `${range.min} / ${range.max} frames` : NO_VALUE },
@@ -89,7 +95,10 @@ export function renderGopStructure(panel: HTMLElement): void {
     if (note) sec.append(h("div", "progress-label", note));
   }
   // Where the histogram goes, what stands in for it: why every GOP figure is a dash.
-  if (!gop.length) sec.append(teachBox(keyframesUnmarkedNote(!state.originalUndecodable), "🔑"));
+  if (!gop.length) {
+    const note = state.keyframesUnstartable ? keyframesUnstartableNote : keyframesUnmarkedNote;
+    sec.append(teachBox(note(!state.originalUndecodable), "🔑"));
+  }
   // What a GOP is, under this file's own: the card leads with the measurement, like the others.
   sec.append(teachBox(GOP_TEACH, "🔑"));
 
