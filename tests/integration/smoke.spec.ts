@@ -512,6 +512,33 @@ test.describe("Encoding Helper shell", () => {
     expect(await scrolled()).toBe(parked);
   });
 
+  test("fits a wide and a tall frame inside the sample preview's box, each in its own shape", async ({ page }) => {
+    await loadDemo(page, "&tab=encode");
+    const wrap = page.locator("#panel-encode .sample-preview-wrap");
+    const pane = wrap.locator(".sample-preview");
+    await expect(pane).toBeVisible();
+    // What the picker sets from each frame it decodes, set by hand since the fixture has the one shape.
+    const sizeFor = (frameWidth: number, frameHeight: number): Promise<{ width: number; height: number }> =>
+      pane.evaluate(
+        (el, [w, h]) => {
+          el.style.setProperty("--frame-width", String(w));
+          el.style.setProperty("--frame-height", String(h));
+          const { width, height } = el.getBoundingClientRect();
+          return { width, height };
+        },
+        [frameWidth, frameHeight],
+      );
+
+    const room = await wrap.evaluate((el) => el.clientWidth);
+    const wide = await sizeFor(8000, 800);
+    expect(wide.width).toBeCloseTo(room, 0);
+    expect(wide.height).toBeCloseTo(room / 10, 0);
+
+    const tall = await sizeFor(1080, 1920);
+    expect(tall.height).toBeCloseTo(258, 0);
+    expect(tall.width).toBeCloseTo((258 * 1080) / 1920, 0);
+  });
+
   test("zooms into a box on click and walks back out with the breadcrumb", async ({ page }) => {
     await loadDemo(page);
     const panel = page.locator("#panel-inspect");

@@ -22,11 +22,3 @@ forEachViewport(test, "Main page - demo file loaded", async ({ page }) => {
   await expect(page.locator(".tab.on")).toContainText("Inspect");
   await expectNoHorizontalOverflow(page);
 });
-
-forEachViewport(test, "Reencode tab - sample preview", async ({ page }) => {
-  await loadDemo(page, "&tab=encode");
-  // Hidden until the first frame is decoded, and the zoom row under it with it.
-  await expect(page.locator("#panel-encode .sample-preview")).toBeVisible();
-  await expect(page.locator("#panel-encode .sample-picker .zoom-buttons")).toBeVisible();
-  await expectNoHorizontalOverflow(page);
-});
