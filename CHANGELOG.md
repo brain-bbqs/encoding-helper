@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.38
+
+#### 🐛 Bug Fix
+
+- Older QuickTime movies and some other files that failed to open now do, and large fast-start videos take far less memory to load ([#120](https://github.com/brain-bbqs/encoding-helper/pull/120))
+
 ## 1.5.37
 
 #### 🏠 Internal

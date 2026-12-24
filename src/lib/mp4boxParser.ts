@@ -3,15 +3,17 @@
 // so it can jump past large mdat payloads it doesn't need to buffer rather than forcing us to read
 // them byte-for-byte.
 
-import MP4Box, {
+import type { ChunkedSource } from "./chunkedSource";
+import {
+  createMp4BoxFile,
   type ISOFile,
   type MP4BoxBox,
   type MP4BoxEditListEntry,
   type MP4BoxInfo,
   type MP4BoxSample,
   type MP4BoxTrak,
-} from "mp4box";
-import type { ChunkedSource } from "./chunkedSource";
+  PICTURE_ENTRIES,
+} from "./mp4box";
 import type { NalLayout } from "./nalUnits";
 import type { AppState, BoxNode, DecodeStart, DeclaredBitrate, SampleAnalysis, SampleInfo } from "./types";
 
@@ -24,7 +26,7 @@ export async function parseWithMp4Box(
   source: ChunkedSource,
   onProgress?: (fraction: number) => void,
 ): Promise<Mp4BoxParseResult> {
-  const mp4boxFile = MP4Box.createFile();
+  const mp4boxFile = createMp4BoxFile();
   // No sample list for an audio track: nothing reads one (the audio a copy keeps is found by its
   // header, see defaultAudioTrackId), and mp4box makes an object of every sample in a track's table,
   // which for a MOV's PCM is one per instant of sound. The MJPEG demo's minute of 44.1 kHz stereo came
@@ -40,16 +42,6 @@ export async function parseWithMp4Box(
     trak.samples_duration = 0;
     trak.samples_size = 0;
   };
-  // A plain object (rather than two bare `let`s) so TypeScript can't over-narrow these away as
-  // "always null" between the onReady/onError closures being registered and later being read:
-  // both are genuinely reassigned asynchronously by mp4box while appendBuffer() runs below.
-  const ready: { info: MP4BoxInfo | null; error: string | null } = { info: null, error: null };
-  mp4boxFile.onReady = (info) => {
-    ready.info = info;
-  };
-  mp4boxFile.onError = (err) => {
-    ready.error = err;
-  };
 
   const CHUNK = 2 * 1024 * 1024;
   let offset = 0;
@@ -61,15 +53,46 @@ export async function parseWithMp4Box(
     const tagged = buf as ArrayBuffer & { fileStart: number };
     tagged.fileStart = offset;
     const next = mp4boxFile.appendBuffer(tagged);
-    offset = next === undefined || next <= offset ? offset + buf.byteLength : next;
+    const fed = offset + buf.byteLength;
+    // Inside an mdat after the moov, mp4box goes on asking for an offset it was fed already.
+    offset = next === undefined || next <= offset ? fed : next;
     iterations++;
-    if (ready.error) throw new Error("mp4box parse error: " + ready.error);
+    if (await extendOpenMdat(source, mp4boxFile, fed)) offset = source.size;
     if (onProgress) onProgress(Math.min(1, offset / source.size));
     await new Promise((r) => setTimeout(r, 0));
   }
   mp4boxFile.flush();
-  if (!ready.info) throw new Error("mp4box could not parse this file (moov box not found or incomplete)");
-  return { mp4boxFile, info: ready.info };
+  if (!mp4boxFile.moov) throw new Error("mp4box could not parse this file (moov box not found or incomplete)");
+  return { mp4boxFile, info: { videoTracks: listedVideoTracks(mp4boxFile) } };
+}
+
+/**
+ * Extends the last box read off the file's first `fed` bytes to the end of the file, where it is an
+ * mdat that states no size, as the format has it, and says whether it did. mp4box ends such an mdat
+ * with the bytes it was fed and would read the rest of the file as boxes. Only its header tells it
+ * from an mdat that does end there, so that is read again.
+ */
+async function extendOpenMdat(source: ChunkedSource, mp4boxFile: ISOFile, fed: number): Promise<boolean> {
+  const last = mp4boxFile.boxes.at(-1);
+  if (last?.type !== "mdat" || last.start == null || last.size == null) return false;
+  if (fed >= source.size || last.start + last.size !== fed) return false;
+  if (new DataView(await source.readChunk(last.start, 4)).getUint32(0) !== 0) return false;
+  last.size = source.size - last.start;
+  return true;
+}
+
+/** The tracks MP4BoxInfo lists. mp4box's own summary of the file has them too, but works out much that
+ * nothing here reads, and throws on some files whose tracks read fine: one with no `ftyp`, say. */
+function listedVideoTracks(mp4boxFile: ISOFile): MP4BoxInfo["videoTracks"] {
+  return (mp4boxFile.moov?.traks ?? []).flatMap((trak) => {
+    // Not one whose header says it holds something else, as an animated AVIF's do (`pict`, `auxv`):
+    // mediabunny does not read them.
+    if ((trak.mdia?.hdlr?.handler ?? "vide") !== "vide") return [];
+    const id = trak.tkhd?.track_id;
+    const timescale = trak.mdia?.mdhd?.timescale;
+    const entry = trak.mdia?.minf?.stbl?.stsd?.entries?.[0]?.type;
+    return id != null && timescale != null && PICTURE_ENTRIES.has(entry ?? "") ? [{ id, timescale }] : [];
+  });
 }
 
 // Flatten mp4box's box tree into a simple, serializable structure for rendering.
@@ -78,7 +101,7 @@ export function extractBoxTree(mp4boxFile: ISOFile): BoxNode[] {
     type: box.type || "????",
     start: box.start || 0,
     size: box.size || 0,
-    children: Array.isArray(box.boxes) ? box.boxes.map(walk) : [],
+    children: (box.boxes ?? box.references ?? []).map(walk),
   });
   return mp4boxFile.boxes.map(walk);
 }
@@ -95,11 +118,10 @@ export function detectFaststart(tree: BoxNode[]): boolean | null {
 }
 
 /**
- * The rates a track's sample entry declares in its `btrt` box, or null when it has none, which is
- * the common case, since `btrt` is optional and most encoders leave it out. Only the sample entries
- * of the requested track are read, so an audio track's declaration is never mistaken for a video
- * track's; the first entry that carries one wins, a file with several being one that switched codec
- * configuration partway through.
+ * The rates a video track's sample entry declares in its `btrt` box, or null when it has none. The
+ * first entry that carries one wins, a file with several being one that switched codec configuration
+ * partway through. An audio track's and an `mp4v` entry's are not read, as mp4box parses neither here
+ * (see PICTURE_ENTRIES).
  */
 export function extractDeclaredBitrate(mp4boxFile: ISOFile, trackId: number): DeclaredBitrate | null {
   const trak = mp4boxFile.moov?.traks?.find((t) => t.tkhd?.track_id === trackId);
@@ -232,9 +254,8 @@ export interface ChosenVideoTrack {
   /** Its own ticks per second, which its samples are timed in. */
   timescale: number;
   /**
-   * Whether mp4box lists it among the file's video tracks, which it does for the sample entries it
-   * parses: H.264, HEVC, VP8 and VP9, AV1 and JPEG 2000 (`mjp2`), every codec a browser decodes among
-   * them. Copied stretches of any other but an MP4's own `mp4v` go into a MOV (see cutContainerFor).
+   * Whether mp4box parses its sample entry (see PICTURE_ENTRIES), as it does for every codec a browser
+   * decodes. Copied stretches of any other but an MP4's own `mp4v` go into a MOV (see cutContainerFor).
    */
   listed: boolean;
   /** Its place among the file's video tracks (handler `vide`) in the moov's order, counting from 1,
@@ -250,8 +271,8 @@ const MARKED_SCORE = 5_000_000;
  * The video track the tabs read: the one ffmpeg picks to copy and encode when it picks by itself, so
  * the frames counted, the keyframes cut at and the picture described are those of what it encodes.
  *
- * A track holds video where mp4box lists it as video, which it does only for the sample entries it
- * parses, or where its header says it does (handler `vide`) and it has samples. mp4box lists none for
+ * A track holds video where `info` lists it, which it does only for the sample entries mp4box parses
+ * here, or where its header says it does (handler `vide`) and it has samples. None is listed for
  * ffmpeg's QuickTime Motion JPEG (`jpeg`), ProRes, DNxHR, MPEG-2 (`m2v1`), MPEG-4 Part 2 (`mp4v`),
  * PNG, QuickTime Animation and more, which ffmpeg.wasm decodes all the same. A track another names as
  * its chapters (`chap`, QuickTime's chapter images) is never one: ffmpeg reads it as a picture attached
@@ -267,7 +288,7 @@ export function chooseVideoTrack(mp4boxFile: ISOFile, info: MP4BoxInfo): ChosenV
   const traks = mp4boxFile.moov?.traks ?? [];
   const chapters = new Set(
     traks.flatMap((t) =>
-      (t.tref?.boxes ?? []).flatMap((b) => (b.type === "chap" ? Array.from(b.track_ids ?? []) : [])),
+      (t.tref?.references ?? []).flatMap((r) => (r.type === "chap" ? Array.from(r.track_ids ?? []) : [])),
     ),
   );
   const videoTraks = traks.filter((t) => t.mdia?.hdlr?.handler === "vide");
@@ -310,7 +331,7 @@ function pictureArea(trak: MP4BoxTrak | undefined): number {
   const entry = trak?.mdia?.minf?.stbl?.stsd?.entries?.[0];
   if (entry?.width != null && entry.height != null) return entry.width * entry.height;
   const data = entry?.data;
-  if (!data || data.byteLength < 20) return 0;
+  if (!(data instanceof Uint8Array) || data.byteLength < 20) return 0;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return view.getUint16(16) * view.getUint16(18);
 }
@@ -338,7 +359,7 @@ export function trackNumber(mp4boxFile: ISOFile, trackId: number): number | null
 export function sampleEntryCodec(mp4boxFile: ISOFile, trackId: number): string | null {
   const entry = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stsd?.entries?.[0];
   if (!entry?.type) return null;
-  const objectType = entry.type === "mp4v" && entry.data ? mp4vObjectType(entry.data) : null;
+  const objectType = entry.type === "mp4v" && entry.data instanceof Uint8Array ? mp4vObjectType(entry.data) : null;
   return objectType == null ? entry.type : `${entry.type}.${objectType.toString(16).padStart(2, "0")}`;
 }
 
@@ -404,9 +425,9 @@ function trakOf(mp4boxFile: ISOFile, trackId: number): MP4BoxTrak | undefined {
 /**
  * The keyframes, by their place in decode order, of a track whose sync sample table numbers its
  * samples from 0, or null for any other track. The format counts from 1, and mp4box matches the
- * entries against that, so it takes the frame before each keyframe for one and the first keyframe for
- * none; ffmpeg reads a table whose first entry is 0 as counting from 0 (mov.c's key_off), which finds
- * them where they are, and a copy cut at them lands on them.
+ * entries against that in turn, so it never gets past the first and finds no keyframe at all; ffmpeg
+ * reads a table whose first entry is 0 as counting from 0 (mov.c's key_off), which finds them where
+ * they are, and a copy cut at them lands on them.
  */
 function zeroBasedKeyframes(mp4boxFile: ISOFile, trackId: number): Set<number> | null {
   const numbers = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stss?.sample_numbers;
@@ -425,7 +446,7 @@ function zeroBasedKeyframes(mp4boxFile: ISOFile, trackId: number): Set<number> |
  */
 function partialSyncSamples(mp4boxFile: ISOFile, trackId: number): Set<number> | null {
   const data = trakOf(mp4boxFile, trackId)?.mdia?.minf?.stbl?.stps?.data;
-  if (!data || data.byteLength < 8) return null;
+  if (!(data instanceof Uint8Array) || data.byteLength < 8) return null;
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   const count = Math.min(view.getUint32(4), (data.byteLength - 8) >> 2);
   return new Set(Array.from({ length: count }, (_, i) => view.getUint32(8 + 4 * i) - 1));

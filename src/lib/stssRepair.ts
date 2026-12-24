@@ -13,7 +13,7 @@
 // into an entry (measured in Chromium on 4 of 64 loads over a URL) leaves no whole number to add 1 to.
 // ffmpeg and the state keep the file as it is.
 
-import type { ISOFile } from "mp4box";
+import type { ISOFile } from "./mp4box";
 
 /** The bytes mediabunny should read in place of a 0-based table's entries, and where they start. */
 export interface StssPatch {
