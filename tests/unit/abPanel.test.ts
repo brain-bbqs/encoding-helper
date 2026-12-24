@@ -1037,7 +1037,8 @@ describe("the zoom buttons", () => {
     zoomOut.click();
     expect(transforms(host)[0]).toBe("translate(-80px, -60px) scale(1.5)");
     fit.click();
-    expect(transforms(host)).toEqual(Array(2).fill("translate(0px, 0px) scale(1)"));
+    // How jsdom writes translate(0px, 0px) back.
+    expect(transforms(host)).toEqual(Array(2).fill("translate(0px) scale(1)"));
   });
 
   it("shows one source pixel per CSS pixel at Actual Size", async () => {

@@ -4,14 +4,11 @@ on:
   pull_request:
     branches:
       - main
-    paths:
-      - "src/**"
-      - "configs/**"
-      - "package.json"
-      - "package-lock.json"
 
 jobs:
   version-check:
+    # Dependabot cannot bump the version. A skipped job counts as passed.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -22,9 +19,17 @@ jobs:
           fetch-depth: 0
 
       - name: Check version bump
+        env:
+          BASE_REF: ${{ github.base_ref }}
         run: |
+          # Decided here rather than by a `paths` filter: a workflow that never starts leaves its check
+          # pending, which blocks the merge wherever the check is required.
+          if git diff --quiet "origin/$BASE_REF...HEAD" -- src configs package.json package-lock.json; then
+            echo "Nothing that needs a new version has changed ✓"
+            exit 0
+          fi
           PR_VERSION=$(node -p "require('./package.json').version")
-          BASE_VERSION=$(git show origin/${{ github.base_ref }}:package.json | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>console.log(JSON.parse(d).version))")
+          BASE_VERSION=$(git show "origin/$BASE_REF:package.json" | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>console.log(JSON.parse(d).version))")
           echo "Base version: $BASE_VERSION"
           echo "PR version:   $PR_VERSION"
           # Compared part by part as numbers, so 1.5.10 is above 1.5.9 and a lowered version fails

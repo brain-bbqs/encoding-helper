@@ -302,7 +302,8 @@ describe("attachSyncedZoomPan without a pane to measure", () => {
     drag(stage, [200, 150], [230, 130]);
     expect(canvas.style.transform).toBe("translate(30px, -20px) scale(1)");
     zoomPan.fit();
-    expect(canvas.style.transform).toBe("translate(0px, 0px) scale(1)");
+    // How jsdom writes translate(0px, 0px) back.
+    expect(canvas.style.transform).toBe("translate(0px) scale(1)");
     expect(grid.classList.contains("visible")).toBe(false);
     expect(grid.style.backgroundSize).toBe("");
   });

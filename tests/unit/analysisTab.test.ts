@@ -1279,7 +1279,7 @@ function viewState(el: HTMLElement): { selected: (string | null)[]; tabIndex: nu
   return {
     selected: tabs.map((t) => t.getAttribute("aria-selected")),
     tabIndex: tabs.map((t) => t.tabIndex),
-    hidden: tabs.map((t) => controlledPanel(t).hidden),
+    hidden: tabs.map((t) => Boolean(controlledPanel(t).hidden)),
   };
 }
 
