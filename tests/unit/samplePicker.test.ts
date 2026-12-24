@@ -8,6 +8,7 @@ import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
 import { sampledEncode, state } from "../../src/lib/state";
 import { samplePicker } from "../../src/ui/samplePicker";
 import { deferred, flush } from "./helpers/async";
+import { layOutPanes, zoomButtons } from "./helpers/zoom";
 
 const getCanvas = vi.hoisted(() => vi.fn());
 const ensureMediabunny = vi.hoisted(() => vi.fn());
@@ -307,21 +308,20 @@ describe("samplePicker", () => {
   describe("zooming the preview", () => {
     /** A picker showing its first frame, with the pane it is in laid out at 320×240. */
     async function zoomable(): Promise<{ p: Picker; pane: HTMLElement; canvas: HTMLCanvasElement }> {
+      layOutPanes(320, 240);
       const p = picker();
       const pane = p.el.querySelector<HTMLElement>(".sample-preview")!;
-      pane.getBoundingClientRect = () =>
-        ({ left: 0, top: 0, right: 320, bottom: 240, width: 320, height: 240 }) as DOMRect;
       await vi.waitFor(() => expect(p.el.querySelector(".sample-preview-wrap")!.classList).toContain("has-frame"));
       return { p, pane, canvas: pane.querySelector("canvas")! };
     }
 
-    const zoomButtons = (p: Picker): HTMLButtonElement[] => [...p.el.querySelectorAll("button")];
-
     it("offers the player's zoom row under the frame", async () => {
       const { p, canvas } = await zoomable();
-      expect(p.el.querySelector(".sample-preview-wrap + .zoom-buttons")).not.toBeNull();
-      const [zoomOut, zoomIn, fit, actual] = zoomButtons(p);
-      expect(zoomButtons(p).map((b) => b.textContent)).toEqual(["−", "+", "Fit", "Actual Size (100%)"]);
+      const row = p.el.querySelector(".sample-preview-wrap + .zoom-buttons")!;
+      // Named apart from the player's own row, which the tab shows further down after a run.
+      expect(row.getAttribute("aria-label")).toBe("Zoom the sample preview");
+      const [zoomOut, zoomIn, fit, actual] = zoomButtons(p.el);
+      expect(zoomButtons(p.el).map((b) => b.textContent)).toEqual(["−", "+", "Fit", "Actual Size (100%)"]);
 
       zoomIn.click();
       expect(canvas.style.transform).toBe("translate(-80px, -60px) scale(1.5)");
@@ -346,7 +346,7 @@ describe("samplePicker", () => {
 
     it("stays on the same spot while the band moves along the track", async () => {
       const { p, canvas } = await zoomable();
-      zoomButtons(p)[1].click();
+      zoomButtons(p.el)[1].click();
       const zoomed = canvas.style.transform;
       getCanvas.mockClear();
       getCanvas.mockResolvedValue({ canvas: { width: 66, height: 50 } });

@@ -1544,6 +1544,7 @@ table.data th {
 .compare-stage,
 .sample-preview {
   cursor: grab;
+  user-select: none;
 }
 .compare-stage:active,
 .sample-preview:active {

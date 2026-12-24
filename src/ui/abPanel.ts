@@ -478,7 +478,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   labelPlayButton(playBtn, false);
   controls.append(playBtn);
   const { prev: prevSegBtn, next: nextSegBtn } = appendSegmentNav(controls, segments.length);
-  controls.append(scrubLabel, zoomRow(stage, [origCanvas, encCanvas], [origGrid, encGrid]));
+  controls.append(scrubLabel, zoomRow(stage, [origCanvas, encCanvas], [origGrid, encGrid], "Zoom the comparison"));
   // How the downscaled side is drawn back up is a genuine choice, not a default worth hiding:
   // blocks show exactly which pixels survived, smoothing shows what a player would put on screen.
   // Only offered when something is actually being drawn back up.

@@ -228,6 +228,15 @@ describe("attachSyncedZoomPan dragging", () => {
     expect(zoomPan.state.tx).toBe(30);
   });
 
+  // The menu a right-click opens can take the release, which then never reaches the page.
+  it("stops moving once a context menu opens over it", () => {
+    const { stage, zoomPan } = rig();
+    stage.dispatchEvent(new MouseEvent("mousedown", { clientX: 200, clientY: 150, button: 2, bubbles: true }));
+    stage.dispatchEvent(new PointerEvent("contextmenu", { pointerType: "mouse", bubbles: true }));
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 230, clientY: 150 }));
+    expect(zoomPan.state.tx).toBe(0);
+  });
+
   it("drags a zoomed-in view with one finger, and ignores a two-finger gesture", () => {
     const { stage, zoomPan } = rig();
     zoomPan.zoomBy(2);
@@ -261,6 +270,56 @@ describe("attachSyncedZoomPan dragging", () => {
     expect(stage.style.touchAction).toBe("pinch-zoom");
     zoomPan.fit();
     expect(stage.style.touchAction).toBe("");
+  });
+
+  // Zooming out holds the middle of the pane, so what was panned off centre stays off centre.
+  it("lets one finger bring back a picture left off centre at 100%", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    drag(stage, [200, 150], [400, 300]);
+    zoomPan.zoomBy(0.5);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 100, ty: 75 });
+    expect(stage.style.touchAction).toBe("pinch-zoom");
+
+    touch(stage, "touchstart", [[200, 150]]);
+    // Within a pixel of its place is back: a finger does not land on the exact one.
+    touch(window, "touchmove", [[100.5, 74.5]]);
+    touch(window, "touchend", []);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0.5, ty: -0.5 });
+    // The whole frame shows again, so the next swipe is the page's.
+    expect(stage.style.touchAction).toBe("");
+    touch(stage, "touchstart", [[200, 150]]);
+    touch(window, "touchmove", [[200, 40]]);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0.5, ty: -0.5 });
+  });
+
+  it("pans a zoomed-out view with one finger only while part of the picture is outside the pane", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(0.5);
+    expect(stage.style.touchAction).toBe("");
+    // The picture is 200×150 in the middle of its 400×300 pane, so 100px and 75px clear on each side.
+    for (const past of [
+      [-120, 0],
+      [120, 0],
+      [0, -95],
+      [0, 95],
+    ]) {
+      drag(stage, [200, 150], [200 + past[0], 150 + past[1]]);
+      expect(stage.style.touchAction).toBe("pinch-zoom");
+      drag(stage, [200, 150], [200 - past[0], 150 - past[1]]);
+      expect(stage.style.touchAction).toBe("");
+    }
+  });
+
+  // Browsers raise the event for a long press as well, often with no menu to show for it.
+  it("keeps a finger's pan through a long press", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    touch(stage, "touchstart", [[200, 150]]);
+    stage.dispatchEvent(new PointerEvent("contextmenu", { pointerType: "touch", bubbles: true }));
+    touch(window, "touchmove", [[240, 150]]);
+    touch(window, "touchend", []);
+    expect(zoomPan.state.tx).toBe(-160);
   });
 
   it("ignores a two-finger start, so a pinch does not begin a pan", () => {

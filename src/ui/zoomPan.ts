@@ -3,6 +3,7 @@
 
 import { button, h } from "@brain-bbqs/ui";
 import { iconButton } from "../lib/dom";
+import { ZOOM_GESTURE_HINT } from "../lib/explainers";
 import type { ZoomPanState } from "../lib/types";
 
 // Shared drag state: a single pair of window-level listeners serves every view and every comparison
@@ -29,6 +30,11 @@ window.addEventListener("mousemove", (e) => dragTo(e.clientX, e.clientY));
 window.addEventListener("mouseup", () => {
   activeZoomDrag = null;
 });
+// On macOS and Linux the menu opens on the press, and can swallow the mouseup that would end the drag.
+window.addEventListener("contextmenu", (e) => {
+  // A finger held still raises this too, often with no menu, and may yet go on to pan.
+  if (e.pointerType !== "touch") activeZoomDrag = null;
+});
 window.addEventListener(
   "touchmove",
   (e) => {
@@ -47,7 +53,7 @@ const PIXEL_GRID_THRESHOLD = 8;
 export const ZOOM_MIN = 0.2;
 export const ZOOM_MAX = 50;
 /** One button press covers several wheel notches, so clicking through the range stays quick. */
-export const ZOOM_BUTTON_STEP = 1.5;
+const ZOOM_BUTTON_STEP = 1.5;
 /** Per wheel notch; small enough that a fast scroll still lands near where the user aimed. */
 const ZOOM_WHEEL_STEP = 1.15;
 /** How many pixels of wheel make that whole step. A mouse reports its notch as a hundred or so, while
@@ -92,13 +98,30 @@ export function attachSyncedZoomPan(
     });
   };
 
+  /** Whether the whole frame is inside its pane, give or take a pixel of rounding. */
+  const showsWholeFrame = (): boolean => {
+    const paneRect = paneOf(canvases[0])?.getBoundingClientRect();
+    if (!paneRect) return true;
+    const { width, height } = paneRect;
+    return (
+      Math.min(zoom.tx, zoom.ty) >= -1 &&
+      zoom.tx + width * zoom.scale <= width + 1 &&
+      zoom.ty + height * zoom.scale <= height + 1
+    );
+  };
+
+  // Whether a finger dragged over the view pans it instead of scrolling the page. Not simply whether it
+  // is zoomed in: a picture panned and then zoomed back out can sit off centre at 100% or less. Kept for
+  // touchstart to read, so that it always agrees with the touch-action the browser goes by.
+  let fingerPans = false;
+
   const apply = (): void => {
     const t = `translate(${zoom.tx}px, ${zoom.ty}px) scale(${zoom.scale})`;
     canvases.forEach((c) => {
       c.style.transform = t;
     });
-    // Zoomed in, a finger dragged over the view pans it instead of scrolling the page (see touchstart).
-    stageEl.style.touchAction = zoom.scale > 1 ? "pinch-zoom" : "";
+    fingerPans = !showsWholeFrame();
+    stageEl.style.touchAction = fingerPans ? "pinch-zoom" : "";
     updateGrids();
     onChange?.(zoom.scale);
   };
@@ -145,9 +168,9 @@ export function attachSyncedZoomPan(
   stageEl.addEventListener(
     "touchstart",
     (e) => {
-      // Only zoomed in: a finger on a view showing the whole frame is scrolling the page past it, and
-      // would carry the picture out of its pane on the way.
-      if (e.touches.length === 1 && zoom.scale > 1) beginDrag(e.touches[0].clientX, e.touches[0].clientY);
+      // A finger on a view showing the whole frame is scrolling the page past it, and would carry the
+      // picture out of its pane on the way.
+      if (e.touches.length === 1 && fingerPans) beginDrag(e.touches[0].clientX, e.touches[0].clientY);
     },
     { passive: true },
   );
@@ -176,31 +199,30 @@ export function attachSyncedZoomPan(
   };
 }
 
-/** The wheel zooms only with a modifier held, which nothing on screen gives away. */
-const GESTURE_HINT = "Ctrl or Cmd + scroll over the video also zooms. Drag to pan.";
-
 /**
  * The zoom row under a video view, wired to the gestures over it: one builder, so that every view
  * offers the same moves in the same order.
  *
  * The gestures are the fast path, but they want a pointer with a wheel or a trackpad, so every zoom
- * move is reachable from a button too.
+ * move is reachable from a button too. `label` names the row to a screen reader, since one page can show
+ * two of them.
  */
 export function zoomRow(
   stageEl: HTMLDivElement,
   canvases: HTMLCanvasElement[],
   grids: HTMLDivElement[],
+  label: string,
 ): HTMLDivElement {
   const row = h("div", "zoom-buttons");
   row.setAttribute("role", "group");
-  row.setAttribute("aria-label", "Zoom");
-  row.title = GESTURE_HINT;
+  row.setAttribute("aria-label", label);
+  row.title = ZOOM_GESTURE_HINT;
   const zoomOutBtn = iconButton("btn sm sec zoom-step", "−", "Zoom out");
   const zoomInBtn = iconButton("btn sm sec zoom-step", "+", "Zoom in");
   const fitBtn = button("btn sm sec", "Fit");
   const actualBtn = button("btn sm sec", "Actual Size (100%)");
   // Their own tooltips would otherwise hide the row's.
-  for (const btn of [zoomOutBtn, zoomInBtn]) btn.title += `. ${GESTURE_HINT}`;
+  for (const btn of [zoomOutBtn, zoomInBtn]) btn.title += `. ${ZOOM_GESTURE_HINT}`;
   row.append(zoomOutBtn, zoomInBtn, fitBtn, actualBtn);
 
   const syncButtons = (scale: number): void => {

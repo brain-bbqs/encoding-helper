@@ -53,7 +53,7 @@ export function samplePicker(): SamplePicker | null {
   const previewNote = h("div", "sample-preview-note");
   previewWrap.append(previewNote);
   // Shown with the first frame, by the same class: there is nothing to zoom before it.
-  wrap.append(previewWrap, zoomRow(previewPane, [preview], [pixelGrid]));
+  wrap.append(previewWrap, zoomRow(previewPane, [preview], [pixelGrid], "Zoom the sample preview"));
 
   const trackPad = h("div", "sample-track-pad");
   const track = h("div", "sample-track");

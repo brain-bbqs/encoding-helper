@@ -722,6 +722,10 @@ export const SCALER_INFO =
   "sharper and maintains fine details such as whiskers, tail tips, or grid lines. <code>bicubic</code> is " +
   "softer and less prone to the faint ringing lanczos can leave along hard edges.";
 
+/** How else to zoom and pan a video view, in the tooltips of the zoom row under each: the wheel zooms only
+ * with a modifier held, which nothing on screen gives away. */
+export const ZOOM_GESTURE_HINT = "Ctrl or Cmd + scroll over the video also zooms. Drag to pan.";
+
 // --- The A/B window, under both encoding tabs ---
 
 /** Why the A/B window offers two ways of drawing a downscaled encode back up. */

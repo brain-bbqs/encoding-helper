@@ -5,6 +5,7 @@ import { heldBytes } from "../../src/lib/qualityMatrix";
 import type { EncodeSettings, SampleWindow } from "../../src/lib/types";
 import { flush } from "./helpers/async";
 import { gridRows, gridValue } from "./helpers/grid";
+import { layOutPanes, zoomButtons } from "./helpers/zoom";
 
 /** The id of every Input the stub has seen disposed, so the test can check the old ones are let go
  * of. */
@@ -167,21 +168,6 @@ function stubCanvasContext(): { drawImage: ReturnType<typeof vi.fn>; smoothing: 
   } as unknown as CanvasRenderingContext2D;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ctx);
   return { drawImage, smoothing };
-}
-
-/** The panes as laid out on a real page, so the zoom buttons have a pane centre to hold still. */
-function layOutPanes(width: number, height: number): void {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-    x: 0,
-    y: 0,
-    top: 0,
-    left: 0,
-    width,
-    height,
-    right: width,
-    bottom: height,
-    toJSON: () => ({}),
-  });
 }
 
 function playButton(host: HTMLDivElement): HTMLButtonElement {
@@ -1018,10 +1004,6 @@ describe("the size estimate", () => {
 });
 
 describe("the zoom buttons", () => {
-  function zoomButtons(host: HTMLDivElement): HTMLButtonElement[] {
-    return Array.from(host.querySelectorAll<HTMLButtonElement>(".zoom-buttons button"));
-  }
-
   function transforms(host: HTMLDivElement): string[] {
     return Array.from(host.querySelectorAll("canvas")).map((c) => c.style.transform);
   }
@@ -1036,6 +1018,13 @@ describe("the zoom buttons", () => {
     expect(zoomOut.title).toBe(`Zoom out. ${row.title}`);
     expect(zoomIn.title).toBe(`Zoom in. ${row.title}`);
     expect([zoomOut, zoomIn].map((b) => b.getAttribute("aria-label"))).toEqual(["Zoom out", "Zoom in"]);
+  });
+
+  // The Reencode tab shows the sample preview's row as well.
+  it("names its row for what it zooms", async () => {
+    const host = hostSection();
+    await load(host);
+    expect(host.querySelector(".zoom-buttons")!.getAttribute("aria-label")).toBe("Zoom the comparison");
   });
 
   // No wheel on a touch device or a plain mouse, so every zoom move has a button.
