@@ -1228,11 +1228,12 @@ label.field-label {
   max-height: 260px;
   overflow: hidden;
 }
-.sample-preview {
+/* The frame at its own size, or as large as the box around it allows in either direction. */
+.sample-preview-wrap .sample-preview {
   display: none;
-  max-width: 100%;
-  max-height: 258px;
-  object-fit: contain;
+  flex: 0 1 auto;
+  width: min(100%, var(--frame-width) * 1px, 258px * var(--frame-width) / var(--frame-height));
+  aspect-ratio: var(--frame-width) / var(--frame-height);
 }
 .sample-preview-wrap.has-frame .sample-preview {
   display: block;
@@ -1242,6 +1243,17 @@ label.field-label {
   font-size: 13px;
   padding: 12px;
   text-align: center;
+}
+/* Its padding would hold the frame off centre with nothing to say. */
+.sample-preview-note:empty {
+  display: none;
+}
+.sample-picker .zoom-buttons {
+  display: none;
+  margin: 8px 0 12px;
+}
+.sample-preview-wrap.has-frame + .zoom-buttons {
+  display: flex;
 }
 .sample-track-pad {
   padding: 0 2px 4px;
@@ -1521,15 +1533,20 @@ table.data th {
   overflow-x: auto;
 }
 
-/* Compare Quality: side-by-side zoom/pan comparison. The panes show decoded video, so their
-   letterbox, label chip, and pixel grid stay fixed regardless of the page theme. */
+/* The panes that zoom and pan: the pair in the side-by-side comparison, and the sample picker's
+   preview. They show decoded video, so their letterbox, label chip, and pixel grid stay fixed
+   regardless of the page theme. */
 .compare-stage {
   display: flex;
   gap: 8px;
   margin: 10px 0;
+}
+.compare-stage,
+.sample-preview {
   cursor: grab;
 }
-.compare-stage:active {
+.compare-stage:active,
+.sample-preview:active {
   cursor: grabbing;
 }
 .compare-pane {
@@ -1601,7 +1618,18 @@ table.data th {
 .compare-pane .pixel-grid.visible {
   opacity: 1;
 }
-/* The ◀ / ▶ pair that steps between sampled stretches, given the same square footprint as the
+/* The play button's icon beside its word. */
+.play-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.play-btn svg {
+  width: 10px;
+  height: 10px;
+  fill: currentColor;
+}
+/* The ← / → pair that steps between sampled stretches, given the same square footprint as the
    zoom pair beside it, since both are one control in two halves. */
 .compare-segment-buttons {
   display: flex;
@@ -1610,6 +1638,7 @@ table.data th {
 .compare-segment-buttons .seg-step {
   min-width: 32px;
   padding: 6px 0;
+  font-size: 16px;
   line-height: 1;
 }
 
@@ -1748,6 +1777,7 @@ table.data th {
 
 .zoom-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 /* The − / + pair reads as one control, so both get the same square footprint. */

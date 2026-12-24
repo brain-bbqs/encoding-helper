@@ -14,8 +14,8 @@
 // time.
 
 import { errorMessage, fmtBytes } from "@brain-bbqs/utils";
-import { button, h } from "@brain-bbqs/ui";
-import { factGrid, infoIcon } from "../lib/dom";
+import { button, h, svgEl } from "@brain-bbqs/ui";
+import { factGrid, iconButton, infoIcon } from "../lib/dom";
 import { isDownscale, samplingLeadSeconds, scaledDimensions } from "../lib/cliCommand";
 import { UPSCALE_VIEW_INFO } from "../lib/explainers";
 import { describeFrameRate, FALLBACK_FPS } from "../lib/format";
@@ -28,7 +28,7 @@ import { currentSizeEstimate, windowsSeconds } from "../lib/sizeEstimate";
 import { sampledEncode, state } from "../lib/state";
 import type { AbSegment, EncodeSettings, FactRow, SampleWindow, TrackInfo } from "../lib/types";
 import { renderSavingsDetail, renderSavingsStrip } from "./savingsPanel";
-import { attachSyncedZoomPan, ZOOM_BUTTON_STEP, ZOOM_MAX, ZOOM_MIN } from "./zoomPan";
+import { zoomRow } from "./zoomPan";
 
 // Halts the previous run's playback loop, so a fresh comparison does not leave one decoding frames
 // into the canvases it just replaced.
@@ -332,22 +332,26 @@ function appendReelRuler(wrap: HTMLElement, segments: AbSegment[], reelSpan: num
 }
 
 /** The buttons that step between sampled stretches, put in the control row. Only there when a run
- * sampled more than one: buttons that cycle a cycle of one say nothing. */
+ * sampled more than one: buttons that cycle a cycle of one say nothing. Arrows rather than the
+ * triangles, which beside the play button read as two more of it. */
 function appendSegmentNav(controls: HTMLElement, count: number): { prev: HTMLButtonElement; next: HTMLButtonElement } {
-  const prev = iconButton("btn sm sec seg-step", "◀", "Jump to the previous sampled segment");
-  const next = iconButton("btn sm sec seg-step", "▶", "Jump to the next sampled segment");
+  const prev = iconButton("btn sm sec seg-step", "←", "Jump to the previous sampled segment");
+  const next = iconButton("btn sm sec seg-step", "→", "Jump to the next sampled segment");
   const buttons = h("div", "compare-segment-buttons");
   buttons.append(prev, next);
   if (count > 1) controls.append(buttons);
   return { prev, next };
 }
 
-/** A glyph-only button, whose tooltip doubles as its accessible name. */
-function iconButton(cls: string, glyph: string, label: string): HTMLButtonElement {
-  const b = button(cls, glyph);
-  b.title = label;
-  b.setAttribute("aria-label", label);
-  return b;
+/**
+ * Puts what pressing the play button does next on it: the icon, then the word.
+ *
+ * The icon is drawn rather than typed, since a phone may show the ▶ and ⏸ characters as colour emoji.
+ */
+function labelPlayButton(btn: HTMLButtonElement, playing: boolean): void {
+  const icon = svgEl("svg", { viewBox: "0 0 10 10", "aria-hidden": "true", focusable: "false" });
+  icon.append(svgEl("path", { d: playing ? "M1.5 1h2.5v8H1.5zM6 1h2.5v8H6z" : "M2 .5 9 5 2 9.5z" }));
+  btn.replaceChildren(icon, playing ? "Pause" : "Play");
 }
 
 /**
@@ -470,18 +474,11 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   const segmentBands = appendReelRuler(scrubWrap, segments, shownSeconds);
   host.append(scrubWrap);
   const scrubLabel = h("span", "progress-label", "0.00s");
-  const playBtn = button("btn sm sec", "Play");
-  const zoomBtns = h("div", "zoom-buttons");
-  // Wheel zoom is the fast path, but it is unavailable on a trackpad-less mouse or a touch device,
-  // so every zoom move is reachable from a button too.
-  const zoomOutBtn = iconButton("btn sm sec zoom-step", "−", "Zoom out");
-  const zoomInBtn = iconButton("btn sm sec zoom-step", "+", "Zoom in");
-  const fitBtn = button("btn sm sec", "Fit");
-  const actualBtn = button("btn sm sec", "Actual Size (100%)");
-  zoomBtns.append(zoomOutBtn, zoomInBtn, fitBtn, actualBtn);
+  const playBtn = button("btn sm sec play-btn");
+  labelPlayButton(playBtn, false);
   controls.append(playBtn);
   const { prev: prevSegBtn, next: nextSegBtn } = appendSegmentNav(controls, segments.length);
-  controls.append(scrubLabel, zoomBtns);
+  controls.append(scrubLabel, zoomRow(stage, [origCanvas, encCanvas], [origGrid, encGrid]));
   // How the downscaled side is drawn back up is a genuine choice, not a default worth hiding:
   // blocks show exactly which pixels survived, smoothing shows what a player would put on screen.
   // Only offered when something is actually being drawn back up.
@@ -512,17 +509,6 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   host.append(controls);
 
   if (estimate) host.append(...renderSavingsDetail(estimate));
-
-  const syncZoomButtons = (scale: number): void => {
-    zoomOutBtn.disabled = scale <= ZOOM_MIN;
-    zoomInBtn.disabled = scale >= ZOOM_MAX;
-  };
-  const zoomPan = attachSyncedZoomPan(stage, [origCanvas, encCanvas], [origGrid, encGrid], syncZoomButtons);
-  zoomOutBtn.addEventListener("click", () => zoomPan.zoomBy(1 / ZOOM_BUTTON_STEP));
-  zoomInBtn.addEventListener("click", () => zoomPan.zoomBy(ZOOM_BUTTON_STEP));
-  fitBtn.addEventListener("click", () => zoomPan.fit());
-  actualBtn.addEventListener("click", () => zoomPan.actualSize());
-  syncZoomButtons(zoomPan.state.scale);
 
   const drawError = h("div", "error-msg");
   drawError.style.display = "none";
@@ -622,7 +608,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
   };
   const stopPlayback = (): void => {
     playing = false;
-    playBtn.textContent = "Play";
+    labelPlayButton(playBtn, false);
   };
   stopActivePlayback = stopPlayback;
   const runPlayback = async (run: number): Promise<void> => {
@@ -694,7 +680,7 @@ function renderAbResult(host: HTMLElement, vt: TrackInfo, settings: EncodeSettin
     // over.
     rebase(shownAt >= shownSeconds - segments[segments.length - 1].frameSeconds ? 0 : shownAt);
     playing = true;
-    playBtn.textContent = "Pause";
+    labelPlayButton(playBtn, true);
     void runPlayback(++playRun);
   });
 

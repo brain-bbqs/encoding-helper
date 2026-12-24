@@ -340,7 +340,7 @@ export interface SampledEncodeState {
   matrix: MatrixState;
 }
 
-/** Shared pan/zoom transform for the A/B comparison canvases. */
+/** Pan/zoom transform of a video view, shared by all its canvases. */
 export interface ZoomPanState {
   scale: number;
   tx: number;

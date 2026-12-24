@@ -509,6 +509,8 @@ describe("loadEncodedIntoAB", () => {
     const host = hostSection();
     await loadSampled(host, 3);
     const [prev, next] = segmentButtons(host);
+    // Arrows: triangles would read as more play buttons beside the one there is.
+    expect([prev.textContent, next.textContent]).toEqual(["←", "→"]);
     expect(prev.getAttribute("aria-label")).toBe("Jump to the previous sampled segment");
     expect(next.getAttribute("aria-label")).toBe("Jump to the next sampled segment");
     expect(currentBand(host)).toBe(0);
@@ -1024,6 +1026,18 @@ describe("the zoom buttons", () => {
     return Array.from(host.querySelectorAll("canvas")).map((c) => c.style.transform);
   }
 
+  // Nothing on the page itself says the wheel zooms, now that it takes a modifier.
+  it("says in the row's tooltips how else to zoom", async () => {
+    const host = hostSection();
+    await load(host);
+    const row = host.querySelector<HTMLElement>(".zoom-buttons")!;
+    expect(row.title).toContain("Ctrl or Cmd + scroll");
+    const [zoomOut, zoomIn] = zoomButtons(host);
+    expect(zoomOut.title).toBe(`Zoom out. ${row.title}`);
+    expect(zoomIn.title).toBe(`Zoom in. ${row.title}`);
+    expect([zoomOut, zoomIn].map((b) => b.getAttribute("aria-label"))).toEqual(["Zoom out", "Zoom in"]);
+  });
+
   // No wheel on a touch device or a plain mouse, so every zoom move has a button.
   it("zooms both panes together about the middle of the pane", async () => {
     layOutPanes(320, 240);
@@ -1072,6 +1086,23 @@ describe("the zoom buttons", () => {
 describe("playback", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+  });
+
+  it("shows the icon of what the button does next beside its word", async () => {
+    const host = hostSection();
+    await load(host);
+    const play = playButton(host);
+    const icon = (): string => play.querySelector("svg[aria-hidden] path")!.getAttribute("d")!;
+    expect(play.textContent).toBe("Play");
+    const playIcon = icon();
+    play.click();
+    expect(play.textContent).toBe("Pause");
+    const pauseIcon = icon();
+    expect(pauseIcon).not.toBe(playIcon);
+    expect(play.querySelectorAll("svg")).toHaveLength(1);
+    play.click();
+    expect(play.textContent).toBe("Play");
+    expect(icon()).toBe(playIcon);
   });
 
   it("plays from the playhead at the source's frame rate, and pauses where it is", async () => {

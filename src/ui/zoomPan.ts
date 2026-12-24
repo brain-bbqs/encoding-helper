@@ -1,9 +1,12 @@
-// Synchronized zoom & pan for the Compare Quality panes: one gesture drives every pane at once.
+// Zoom & pan for every place the app shows video frames: the Side-by-Side player, whose two panes one
+// gesture drives at once, and the sample preview on the Reencode tab, a view of one pane.
 
+import { button, h } from "@brain-bbqs/ui";
+import { iconButton } from "../lib/dom";
 import type { ZoomPanState } from "../lib/types";
 
-// Shared drag state: a single pair of window-level listeners serves every comparison run rather than
-// accumulating one pair per re-render.
+// Shared drag state: a single pair of window-level listeners serves every view and every comparison
+// run rather than accumulating one pair per re-render.
 interface ZoomDrag {
   lastX: number;
   lastY: number;
@@ -47,6 +50,16 @@ export const ZOOM_MAX = 50;
 export const ZOOM_BUTTON_STEP = 1.5;
 /** Per wheel notch; small enough that a fast scroll still lands near where the user aimed. */
 const ZOOM_WHEEL_STEP = 1.15;
+/** How many pixels of wheel make that whole step. A mouse reports its notch as a hundred or so, while
+ * a trackpad pinch is a stream of events a few pixels each, which a whole step apiece would run to the
+ * end of the range before the fingers had moved. */
+const WHEEL_STEP_PIXELS = 14;
+
+/** What one wheel event multiplies the scale by. */
+function wheelFactor(e: WheelEvent): number {
+  const steps = e.deltaMode === WheelEvent.DOM_DELTA_PIXEL ? Math.min(1, Math.abs(e.deltaY) / WHEEL_STEP_PIXELS) : 1;
+  return e.deltaY < 0 ? ZOOM_WHEEL_STEP ** steps : ZOOM_WHEEL_STEP ** -steps;
+}
 
 export function attachSyncedZoomPan(
   stageEl: HTMLDivElement,
@@ -84,6 +97,8 @@ export function attachSyncedZoomPan(
     canvases.forEach((c) => {
       c.style.transform = t;
     });
+    // Zoomed in, a finger dragged over the view pans it instead of scrolling the page (see touchstart).
+    stageEl.style.touchAction = zoom.scale > 1 ? "pinch-zoom" : "";
     updateGrids();
     onChange?.(zoom.scale);
   };
@@ -111,11 +126,15 @@ export function attachSyncedZoomPan(
   stageEl.addEventListener(
     "wheel",
     (e) => {
-      e.preventDefault();
+      // A plain wheel is the page's: a view that took it would stop whoever is scrolling past and zoom
+      // instead. Browsers report a trackpad pinch as a wheel event with ctrlKey set, so this takes that
+      // too.
+      if (!(e.ctrlKey || e.metaKey) || e.deltaY === 0) return;
       const anchor = anchorAt(e.clientX, e.clientY);
       if (!anchor) return;
-      const factor = e.deltaY < 0 ? ZOOM_WHEEL_STEP : 1 / ZOOM_WHEEL_STEP;
-      setScale(zoom.scale * factor, anchor.x, anchor.y);
+      // At the end of the range as well, where the browser would otherwise go on to zoom the page.
+      e.preventDefault();
+      setScale(zoom.scale * wheelFactor(e), anchor.x, anchor.y);
     },
     { passive: false },
   );
@@ -126,7 +145,9 @@ export function attachSyncedZoomPan(
   stageEl.addEventListener(
     "touchstart",
     (e) => {
-      if (e.touches.length === 1) beginDrag(e.touches[0].clientX, e.touches[0].clientY);
+      // Only zoomed in: a finger on a view showing the whole frame is scrolling the page past it, and
+      // would carry the picture out of its pane on the way.
+      if (e.touches.length === 1 && zoom.scale > 1) beginDrag(e.touches[0].clientX, e.touches[0].clientY);
     },
     { passive: true },
   );
@@ -153,4 +174,44 @@ export function attachSyncedZoomPan(
       setScale(newScale, paneRect.width / 2, paneRect.height / 2);
     },
   };
+}
+
+/** The wheel zooms only with a modifier held, which nothing on screen gives away. */
+const GESTURE_HINT = "Ctrl or Cmd + scroll over the video also zooms. Drag to pan.";
+
+/**
+ * The zoom row under a video view, wired to the gestures over it: one builder, so that every view
+ * offers the same moves in the same order.
+ *
+ * The gestures are the fast path, but they want a pointer with a wheel or a trackpad, so every zoom
+ * move is reachable from a button too.
+ */
+export function zoomRow(
+  stageEl: HTMLDivElement,
+  canvases: HTMLCanvasElement[],
+  grids: HTMLDivElement[],
+): HTMLDivElement {
+  const row = h("div", "zoom-buttons");
+  row.setAttribute("role", "group");
+  row.setAttribute("aria-label", "Zoom");
+  row.title = GESTURE_HINT;
+  const zoomOutBtn = iconButton("btn sm sec zoom-step", "−", "Zoom out");
+  const zoomInBtn = iconButton("btn sm sec zoom-step", "+", "Zoom in");
+  const fitBtn = button("btn sm sec", "Fit");
+  const actualBtn = button("btn sm sec", "Actual Size (100%)");
+  // Their own tooltips would otherwise hide the row's.
+  for (const btn of [zoomOutBtn, zoomInBtn]) btn.title += `. ${GESTURE_HINT}`;
+  row.append(zoomOutBtn, zoomInBtn, fitBtn, actualBtn);
+
+  const syncButtons = (scale: number): void => {
+    zoomOutBtn.disabled = scale <= ZOOM_MIN;
+    zoomInBtn.disabled = scale >= ZOOM_MAX;
+  };
+  const zoomPan = attachSyncedZoomPan(stageEl, canvases, grids, syncButtons);
+  zoomOutBtn.addEventListener("click", () => zoomPan.zoomBy(1 / ZOOM_BUTTON_STEP));
+  zoomInBtn.addEventListener("click", () => zoomPan.zoomBy(ZOOM_BUTTON_STEP));
+  fitBtn.addEventListener("click", () => zoomPan.fit());
+  actualBtn.addEventListener("click", () => zoomPan.actualSize());
+  syncButtons(zoomPan.state.scale);
+  return row;
 }
