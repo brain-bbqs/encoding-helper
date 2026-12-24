@@ -54,8 +54,9 @@ async function metadata(options: Mp4Options) {
 }
 
 describe("the video track a file is read by", () => {
-  it("is the one track an H.264 file has, which mp4box lists", async () => {
-    expect(await chosen({})).toEqual({ id: 1, timescale: TIMESCALE, listed: true, number: 1 });
+  it.each(["avc1", "hvc1", "hev1", "vp08", "vp09", "av01", "mjp2"])("is listed under the entry %s", async (entry) => {
+    const track = { id: 1, timescale: TIMESCALE, listed: true, number: 1 };
+    expect(await chosen({ tracks: [{ kind: "video", entry }] })).toEqual(track);
   });
 
   it("is a video track mp4box lists none for, by what its header says it holds", async () => {
@@ -129,6 +130,22 @@ describe("the video track a file is read by", () => {
 
   it("is none for a file with no video", async () => {
     expect(await chosen({ tracks: [{ kind: "audio" }] })).toBeNull();
+  });
+
+  // As an animated AVIF's tracks are, one for its pictures and one for their transparency.
+  it.each(["pict", "auxv"])("is none for a file whose track is an image sequence's (%s)", async (handler) => {
+    const bytes = Buffer.from(writeVideoMp4());
+    bytes.write(handler, bytes.indexOf("vide"));
+    const { mp4boxFile, info } = await parseMp4(mp4File(new Uint8Array(bytes)));
+    expect(chooseVideoTrack(mp4boxFile, info)).toBeNull();
+  });
+
+  it("is a listed track whose header does not say what it holds", async () => {
+    const bytes = writeVideoMp4();
+    // mp4box reads that off version 0 of the box alone.
+    bytes[Buffer.from(bytes).indexOf("hdlr") + 4] = 1;
+    const { mp4boxFile, info } = await parseMp4(mp4File(bytes));
+    expect(chooseVideoTrack(mp4boxFile, info)).toMatchObject({ id: 1, listed: true });
   });
 });
 

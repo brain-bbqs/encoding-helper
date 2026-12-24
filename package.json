@@ -1,6 +1,6 @@
 {
   "name": "encoding-helper",
-  "version": "1.5.37",
+  "version": "1.5.38",
   "private": true,
   "description": "A didactic, in-browser video encoding lab: inspect MP4/H.264 structure, learn how encoding works, run empirical seeking tests, and re-encode video directly in the browser.",
   "type": "module",
@@ -29,7 +29,7 @@
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
     "mediabunny": "1.66.5",
-    "mp4box": "^0.5.2"
+    "mp4box": "^2.6.0"
   },
   "devDependencies": {
     "@brain-bbqs/config": "^0.2.3",
