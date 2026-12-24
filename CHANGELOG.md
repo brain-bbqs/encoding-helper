@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.38
+
+#### 🐛 Bug Fix
+
+- Side-by-Side and Compare Quality now work on H.264 videos that use intra refresh or mark keyframes a decoder cannot start on, which Inspect now explains ([#118](https://github.com/brain-bbqs/encoding-helper/pull/118))
+
 ## 1.5.37
 
 #### 🏠 Internal
