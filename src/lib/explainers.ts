@@ -679,8 +679,8 @@ export function keyframesUnmarkedNote(seekTestRuns: boolean): string {
 export function keyframesUnstartableNote(seekTestRuns: boolean): string {
   const note =
     "This file marks keyframes that a decoder cannot start on: the picture there is rebuilt over the next " +
-    "frames (intra refresh) or depends on earlier ones. So there are no GOPs to measure and no keyframe " +
-    "distances for the seeking test to report.";
+    "frames (intra refresh) or depends on earlier ones. So its GOPs are not measured, and the seeking test " +
+    "reports no keyframe distances.";
   return withDecodeTimes(note, seekTestRuns);
 }
 

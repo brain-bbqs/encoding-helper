@@ -72,7 +72,7 @@ export function gopRows(): FactRow[] {
   return [
     { label: "Total Frames", value: state.samples.length.toLocaleString() },
     // A file with no GOPs has no keyframes to count, and no average, shortest or longest GOP, rather
-    // than none or one of zero frames: its keyframes are unmarked rather than absent.
+    // than none or one of zero frames: its keyframes are unmarked, or ones no decoder can start on.
     { label: "Keyframes", value: range ? state.gopLengths.length.toLocaleString() : NO_VALUE },
     { label: "Avg GOP", value: range ? describeAvgGop(avgGop, fps) : NO_VALUE },
     { label: "Min / Max GOP", value: range ? `${range.min} / ${range.max} frames` : NO_VALUE },

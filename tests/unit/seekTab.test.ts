@@ -838,8 +838,8 @@ describe("renderGopStructure", () => {
     state.keyframesUnstartable = true;
     const why =
       "This file marks keyframes that a decoder cannot start on: the picture there is rebuilt over the next " +
-      "frames (intra refresh) or depends on earlier ones. So there are no GOPs to measure and no keyframe " +
-      "distances for the seeking test to report.";
+      "frames (intra refresh) or depends on earlier ones. So its GOPs are not measured, and the seeking test " +
+      "reports no keyframe distances.";
     const panel = renderTab();
     expect(gridValue(panel, "Keyframes")).toBe("–");
     const teach = panel.querySelectorAll(".teach");
