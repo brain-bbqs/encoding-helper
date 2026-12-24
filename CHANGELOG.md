@@ -4,7 +4,7 @@
 
 #### 🚀 Enhancement
 
-- The Reencode tab's sample preview zooms and pans like the Side-by-Side player, and both zoom by wheel only with Ctrl or Cmd held
+- The Reencode tab's sample preview zooms and pans like the Side-by-Side player, and both zoom by wheel only with Ctrl or Cmd held ([#117](https://github.com/brain-bbqs/encoding-helper/pull/117))
 
 ## 1.5.37
 
