@@ -6,8 +6,18 @@ name: Chromatic (Storybook)
 # runs from the default branch.
 
 on:
+  # Merges to main, which become the baselines.
   push:
+    branches:
+      - main
+  # A pull request is built once it is up for review: when opened ready or marked ready, and on each
+  # push after that. `ready_for_review` is not among the default types.
   pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
 
 permissions:
   contents: read
@@ -15,9 +25,9 @@ permissions:
 jobs:
   chromatic:
     name: Run Chromatic (Storybook)
-    # A branch of this repository is already built on push, so only a fork's pull request is built
-    # as one.
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    # Drafts are skipped here rather than by the trigger, so that a required check reports as skipped
+    # instead of staying pending.
+    if: github.event_name == 'push' || github.event.pull_request.draft == false
     # Not pinned, unlike chromatic-playwright.yml: this job only builds Storybook, and Chromatic
     # draws the stories in its own browsers, so the runner's fonts and rasterizer never reach a
     # snapshot.
@@ -77,12 +87,18 @@ jobs:
     # The only job that holds the project token; see the header for which commits it uploads.
     name: Publish to Chromatic (Storybook)
     needs: chromatic
-    if: github.event_name == 'push' && github.event.repository.fork == false && github.actor != 'dependabot[bot]'
+    if: >-
+      github.event.repository.fork == false
+      && github.actor != 'dependabot[bot]'
+      && (github.event_name == 'push'
+          || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@v7
         with:
+          # The built commit, not a pull request's merge commit.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           # The whole history: Chromatic picks the baselines from it, and TurboSnap lists what
           # changed since them.
           fetch-depth: 0
@@ -109,6 +125,11 @@ jobs:
       - name: Publish to Chromatic
         env:
           CHROMATIC_PROJECT_TOKEN: ${{ secrets.CHROMATIC_STORYBOOK_PROJECT_TOKEN }}
+          # The built commit and its branch: on a pull request, GitHub's own variables name the merge
+          # commit.
+          CHROMATIC_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          CHROMATIC_BRANCH: ${{ github.head_ref || github.ref_name }}
+          CHROMATIC_SLUG: ${{ github.repository }}
           # A push to the default branch becomes the new baseline on its own: its changes were
           # reviewed on their pull request, and without this every merge leaves a build waiting for
           # review. The full ref, since a tag may carry the branch's name.
