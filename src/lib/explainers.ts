@@ -671,6 +671,21 @@ export function keyframesUnmarkedNote(seekTestRuns: boolean): string {
   const note =
     "This file does not mark its keyframes correctly, so there are no GOPs to measure and no keyframe " +
     "distances for the seeking test to report.";
+  return withDecodeTimes(note, seekTestRuns);
+}
+
+/** The same (see keyframesUnmarkedNote) for a file whose table was emptied because a decoder cannot
+ * start on the frames it marks (see keyframesUnstartable). */
+export function keyframesUnstartableNote(seekTestRuns: boolean): string {
+  const note =
+    "This file marks keyframes that a decoder cannot start on: the picture there is rebuilt over the next " +
+    "frames (intra refresh) or depends on earlier ones. So there are no GOPs to measure and no keyframe " +
+    "distances for the seeking test to report.";
+  return withDecodeTimes(note, seekTestRuns);
+}
+
+/** What the seeking test still measures on a file with no keyframe table, after `note`, where it runs. */
+function withDecodeTimes(note: string, seekTestRuns: boolean): string {
   return seekTestRuns ? `${note} Its decode times still show what a seek costs.` : note;
 }
 

@@ -126,7 +126,8 @@ export interface SampleAnalysis {
 
 /**
  * Where ffmpeg's decoder starts handing frames over: the frame's place in decode order, and whether
- * it leaves out the frames decoded after it but shown before it (see decodeStartOf).
+ * it is an open start, which hands over the frames shown from it on rather than those decoded from it on
+ * (see decodeStartOf and framesDecodedFrom).
  */
 export interface DecodeStart {
   index: number;
@@ -380,6 +381,9 @@ export interface AppState {
   hasBFrames: boolean;
   keyframeTimestampsSec: number[];
   keyframeSeekTimesSec: number[];
+  /** Whether the file's keyframe table was emptied at load because a decoder cannot start on the frames
+   * it marks (see keyframesUnstartable), which the GOP card says in place of its figures. */
+  keyframesUnstartable: boolean;
   decodeLagSec: number;
   /** Where the file stops being readable, which `duration` is cut short at (see SampleAnalysis). */
   unreadableFromSec: number | null;

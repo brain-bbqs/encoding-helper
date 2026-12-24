@@ -6,7 +6,9 @@ import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
   buildFixtureVideo,
   buildFragmentedFixtureVideo,
+  buildIntraRefreshFixtureVideo,
   buildMjpegFixtureVideo,
+  INTRA_REFRESH_FIXTURE_FRAMES,
   MJPEG_FIXTURE_SECONDS,
 } from "../fixtures/demoVideo";
 import { gotoDemos, loadDemo, REFERENCE_FILE_NAME } from "./demoArchive";
@@ -140,6 +142,21 @@ test.describe("dropping onto the page", () => {
     await expect(page.locator("#miniName")).toHaveText("demo-mjpeg.mov");
     await expect(page.locator("#errorMsg")).toBeHidden();
     await expect(overviewDuration(page)).toHaveText(new RegExp(`^${MJPEG_FIXTURE_SECONDS}\\.0\\d\\d s$`));
+  });
+
+  // x264's intra refresh marks a keyframe where each cycle that rebuilds the picture starts, none of which
+  // but the first a decoder can start on. Side-by-Side paired the frames of a stretch cut at one with
+  // others, 18 later, and the GOP card counted them as keyframes.
+  test("reports no GOPs for an intra-refresh file, saying why", async ({ page }) => {
+    await dropFile(page, buildIntraRefreshFixtureVideo());
+    const gop = (label: string): Locator => figure(page, "GOP / Keyframe Structure", label);
+    await expect(gop("Total Frames")).toHaveText(String(INTRA_REFRESH_FIXTURE_FRAMES));
+    await expect(gop("Keyframes")).toHaveText("–");
+    await expect(gop("Avg GOP")).toHaveText("–");
+    await expect(gop("Min / Max GOP")).toHaveText("–");
+    await expect(
+      page.locator("#panel-inspect .teach-body", { hasText: "keyframes that a decoder cannot start on" }),
+    ).toHaveText(/rebuilt over the next frames \(intra refresh\).* Its decode times still show what a seek costs\.$/);
   });
 
   test("puts a link dropped on the URL box into the box", async ({ page }) => {

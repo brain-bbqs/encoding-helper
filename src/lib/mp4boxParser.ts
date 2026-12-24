@@ -506,25 +506,26 @@ export function extractSampleAnalysis(mp4boxFile: ISOFile, videoTrackId: number,
 
 /**
  * The times of the frames ffmpeg's decoder hands over from `start` on, reading the file with its edit
- * list ignored (see SampleAnalysis.frameTimesSec), in the order they are shown: none decoded before
- * the frame it starts on, and none an open start leaves out, those decoded after it but shown before
- * it. Empty where two of them share a time, since a frame's place among them can then not be told
- * from its time.
+ * list ignored (see SampleAnalysis.frameTimesSec), in the order they are shown: from a clean start,
+ * those decoded from the frame it starts on; from an open one, those shown from it. The two differ by
+ * the frames an open GOP's I-frame leads, decoded after it and shown before it, and by a frame decoded
+ * before an intra refresh is whole but shown after, which ffmpeg hands over: the picture can come whole
+ * on a B-frame, whose next P-frame is decoded first. Empty where two of them share a time, since a
+ * frame's place among them can then not be told from its time.
  */
 export function framesDecodedFrom(samples: SampleInfo[], start: DecodeStart): number[] {
-  const decoded = samples.slice(start.index);
-  const times = decoded
-    .filter((s, i) => !(start.open && i > 0 && s.ctsSec < decoded[0].ctsSec))
-    .map((s) => s.ctsSec)
-    .sort((a, b) => a - b);
+  const from = samples.at(start.index)?.ctsSec ?? Infinity;
+  const handedOver = start.open ? samples.filter((s) => s.ctsSec >= from) : samples.slice(start.index);
+  const times = handedOver.map((s) => s.ctsSec).sort((a, b) => a - b);
   return times.some((t, i) => i > 0 && t === times[i - 1]) ? [] : times;
 }
 
 /**
  * `analysis` as a file with no keyframe table reads: no keyframes, no times to seek them by, no GOPs,
  * and no frame marked as one. For a table that calls every frame a keyframe in a stream whose frames'
- * own bytes say otherwise (see keyframesMislabelled): a copy cut at any of them lands on a frame that
- * cannot be decoded on its own, and Inspect would report a GOP of one frame.
+ * own bytes say otherwise (see keyframesMislabelled), where Inspect would report a GOP of one frame, and
+ * for one whose keyframes a decoder cannot start on by themselves (see keyframesUnstartable): a copy cut
+ * at any of them lands on a frame that cannot be decoded on its own.
  */
 export function withoutKeyframes(analysis: SampleAnalysis): SampleAnalysis {
   return {

@@ -92,6 +92,12 @@ const packets = vi.hoisted(() => ({
   findings: null as PacketFindings | null,
   readers: [] as unknown[],
 }));
+/** What they find on an ordinary file. */
+const NO_FINDINGS: PacketFindings = {
+  browserCannotStart: false,
+  keyframesMislabelled: false,
+  keyframesUnstartable: false,
+};
 const readPacketFindings = vi.hoisted(() => vi.fn());
 const ffmpegDecodeStart = vi.hoisted(() => vi.fn());
 vi.mock("../../src/lib/videoPackets", async (importOriginal) => ({
@@ -182,7 +188,7 @@ beforeEach(() => {
   parsed.rawShiftSec = null;
   packets.readers.length = 0;
   vi.clearAllMocks();
-  readPacketFindings.mockImplementation(async () => ({ browserCannotStart: false, keyframesMislabelled: false }));
+  readPacketFindings.mockImplementation(async () => NO_FINDINGS);
   ffmpegDecodeStart.mockResolvedValue({ index: 0, open: false });
   parseWithMp4Box.mockResolvedValue({ mp4boxFile: {}, info: { videoTracks: [{ id: 1, timescale: 600 }] } });
   loadMediabunnyMetadata.mockResolvedValue(metadata());
@@ -673,7 +679,7 @@ describe("whether this browser decodes the video", () => {
 // start decoding anywhere.
 describe("what the load reads off the video's packets", () => {
   function findings(over: Partial<PacketFindings>): void {
-    readPacketFindings.mockResolvedValue({ browserCannotStart: false, keyframesMislabelled: false, ...over });
+    readPacketFindings.mockResolvedValue({ ...NO_FINDINGS, ...over });
   }
 
   /** A parse whose video track, 1, packs its H.264 NAL units behind four-byte lengths. */
@@ -686,8 +692,10 @@ describe("what the load reads off the video's packets", () => {
     });
   }
 
-  it("reads them through mediabunny's video track, with the frames, the duration and the codec's answer", async () => {
+  it("reads them through mediabunny's video track, with the tables, the duration and the codec's answer", async () => {
+    avcParse();
     parsed.samples = allSyncSamples(3);
+    parsed.keyframeTimestampsSec = [0, 1 / 30, 2 / 30];
     parsed.unreadableFromSec = 3;
     const track = { id: 1, canDecode: async () => true };
     loadMediabunnyMetadata.mockResolvedValue(metadata({ videoTrack: track }));
@@ -696,8 +704,14 @@ describe("what the load reads off the video's packets", () => {
     expect(packets.readers).toEqual([track]);
     expect(readPacketFindings).toHaveBeenCalledWith(
       { reader: track },
-      // The keyframe check looks no further into the file than where it stops being readable.
-      { samples: parsed.samples, readableSeconds: 3, browserDecodes: true },
+      // The keyframe checks look no further into the file than where it stops being readable.
+      {
+        samples: parsed.samples,
+        keyframeTimesSec: [0, 1 / 30, 2 / 30],
+        layout: { codec: "avc", lengthSize: 4 },
+        readableSeconds: 3,
+        browserDecodes: true,
+      },
     );
   });
 
@@ -737,10 +751,32 @@ describe("what the load reads off the video's packets", () => {
     expect(state.frameTimesSec).toEqual([1 / 30, 2 / 30]);
   });
 
+  // Intra refresh, or I-frames that carry no recovery point: a copy cut at one starts late or comes out
+  // empty, so its stretches are trimmed as a file's without keyframes are, and the GOP card says why.
+  it("empties a keyframe table whose keyframes a decoder cannot start on, and notes that it did", async () => {
+    avcParse();
+    parsed.samples = allSyncSamples(4).map((s, i) => ({ ...s, is_sync: i % 2 === 0 }));
+    findings({ keyframesUnstartable: true });
+    ffmpegDecodeStart.mockResolvedValue({ index: 1, open: true });
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.keyframesUnstartable).toBe(true);
+    expect(state.keyframeTimestampsSec).toEqual([]);
+    expect(state.keyframeSeekTimesSec).toEqual([]);
+    expect(state.gopLengths).toEqual([]);
+    expect(state.samples.map((s) => s.is_sync)).toEqual([false, false, false, false]);
+    expect(state.frameTimesSec).toEqual([1 / 30, 2 / 30, 3 / 30]);
+
+    // The next file starts over.
+    findings({});
+    await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
+    expect(state.keyframesUnstartable).toBe(false);
+  });
+
   it("keeps the table when the frames bear it out", async () => {
     await initFileLoadingUi(els, { onLoaded }).loadFile(videoFile());
     expect(state.keyframeTimestampsSec).toEqual([0]);
     expect(state.gopLengths).toEqual([1]);
+    expect(state.keyframesUnstartable).toBe(false);
   });
 
   // getCanvas falls back to the first frame it can start from, and with none every read comes back
