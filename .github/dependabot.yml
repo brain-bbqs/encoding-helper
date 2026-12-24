@@ -5,7 +5,41 @@ updates:
     schedule:
       interval: "quarterly"
     rebase-strategy: "disabled"
-    reviewers:
-      - "CodyCBakerPhD"
     assignees:
       - "CodyCBakerPhD"
+    labels: []
+
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "quarterly"
+    # At most two pull requests a quarter: one for what ships with the page, which can change how it looks,
+    # and one for the tools that build and test it.
+    groups:
+      page:
+        dependency-type: "production"
+      tools:
+        dependency-type: "development"
+    # A major version tends to need changes in the code, so those are taken by hand. This holds back no
+    # security update.
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+      # Taken by hand as well: src/lib/mp4boxParser.ts follows mediabunny's edit-list rule, and the ffmpeg
+      # wrapper has to fit the core that src/lib/ffmpegEngine.ts loads.
+      - dependency-name: "mediabunny"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+      - dependency-name: "@ffmpeg/*"
+        update-types:
+          - "version-update:semver-minor"
+          - "version-update:semver-patch"
+    # Leaves a week for a bad release to be noticed.
+    cooldown:
+      default-days: 7
+    rebase-strategy: "disabled"
+    assignees:
+      - "CodyCBakerPhD"
+    labels: []
