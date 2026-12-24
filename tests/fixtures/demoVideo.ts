@@ -141,6 +141,7 @@ function buildVideo(path: string, seconds: number, output: string[]): string {
     throw new Error(
       `Could not build the test video with "${ffmpeg}". The integration tests need ffmpeg on the ` +
         `PATH, or FFMPEG_PATH pointing at one.\n${err instanceof Error ? err.message : String(err)}`,
+      { cause: err },
     );
   }
   return path;

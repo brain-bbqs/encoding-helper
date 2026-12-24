@@ -225,7 +225,7 @@ export function createFfmpegWorker(id: number): FfmpegWorker {
       return await attempt();
     } catch (err) {
       reset();
-      throw new Error(describeFfmpegFailure(err));
+      throw new Error(describeFfmpegFailure(err), { cause: err });
     }
   };
 

@@ -209,6 +209,10 @@ function ticked(panel: HTMLElement, label: string): string[] {
  * read back by hand for the checksum since jsdom's Blob cannot be read as an ArrayBuffer. */
 const CLIP_BYTES = Uint8Array.from({ length: 100_000 }, (_, i) => i % 251);
 
+/** The bytes of a second file. Measurements are remembered by a file's contents, so one holding the same
+ * bytes would be the same file to the app, and a sweep of it would read the first one's numbers back. */
+const OTHER_CLIP_BYTES = CLIP_BYTES.map((byte) => byte + 1);
+
 /** What one encoded stretch comes to at each preset, so the squares differ and one of them wins. */
 const SEGMENT_BYTES: Partial<Record<string, number>> = { ultrafast: 300, superfast: 200 };
 
@@ -3103,7 +3107,7 @@ describe("a run across a file change", () => {
     await vi.waitFor(() => expect(encodes()).toHaveLength(1), WAIT);
     const [stoppedCell] = sampledEncode.matrix.cells;
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
 
     expect(core.terminated).toBe(1);
     await vi.waitFor(() => expect(stoppedCell.status).toBe("skipped"), WAIT);
@@ -3132,7 +3136,7 @@ describe("a run across a file change", () => {
     await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce(), WAIT);
 
     els.resetBtn.click();
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     sweepOf(["superfast"]);
     core.exec = (args) => (args.includes("superfast") ? new Promise<void>(() => {}) : Promise.resolve());
     runButton(els.panels.compare).click();
@@ -3169,7 +3173,7 @@ describe("a run across a file change", () => {
     runButton(els.panels.compare).click();
     await vi.waitFor(() => expect(loads).toBe(1), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     expect(core.terminated).toBe(1);
 
     core.load = null;
@@ -3198,7 +3202,7 @@ describe("a run across a file change", () => {
     runButton(els.panels.compare).click();
     await flush();
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     reading.resolve();
     await vi.waitFor(() => expect(warn).toHaveBeenCalled(), WAIT);
     await flush();
@@ -3225,7 +3229,7 @@ describe("a run across a file change", () => {
     runButton(els.panels.compare).click();
     await vi.waitFor(() => expect(matrixCache.recallWindows).toHaveBeenCalledOnce(), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     recalling.resolve(null);
     for (let i = 0; i < 6; i++) await flush();
 
@@ -3249,7 +3253,7 @@ describe("a run across a file change", () => {
     runButton(els.panels.compare).click();
     await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce(), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     reading.resolve(new Uint8Array(8));
     for (let i = 0; i < 6; i++) await flush();
     expect(cuts()).toEqual([]);
@@ -3275,7 +3279,7 @@ describe("a run across a file change", () => {
     runButton(els.panels.compare).click();
     await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce(), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     state.keyframeTimestampsSec = [];
     const writes: string[] = [];
     core.writeFile = (path) => {
@@ -3309,7 +3313,7 @@ describe("a run across a file change", () => {
     const oldLoad = settleAbLoad!;
     settleAbLoad = null;
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     state.keyframeTimestampsSec = [];
     const [firstCore] = ffmpegPool(1);
     sweepOf(["superfast"]);
@@ -3351,7 +3355,7 @@ describe("a run across a file change", () => {
     square(panel, old[0]).click();
     await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledTimes(2), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     sweepOf(["ultrafast", "superfast"]);
     core.sizeOf = (args) => ({ ultrafast: 100, superfast: 200 })[args[args.indexOf("-preset") + 1] as "ultrafast"] ?? 3;
     await pressRun(panel);
@@ -3377,7 +3381,7 @@ describe("a run across a file change", () => {
     reencodeControls(els.panels.encode).wholeFileButton.click();
     await vi.waitFor(() => expect(fetchFile).toHaveBeenCalledOnce(), WAIT);
 
-    await loader.loadFile(new File([CLIP_BYTES], "b.mp4"));
+    await loader.loadFile(new File([OTHER_CLIP_BYTES], "b.mp4"));
     reading.resolve(new Uint8Array(8));
     await flush();
 
