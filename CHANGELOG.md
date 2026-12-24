@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.37
+
+#### 🏠 Internal
+
+- Moved to Node.js 26 and current major versions of the development tools, with quarterly npm updates through Dependabot ([#115](https://github.com/brain-bbqs/encoding-helper/pull/115))
+
 ## 1.5.36
 
 #### 🏠 Internal
