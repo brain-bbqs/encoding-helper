@@ -2,15 +2,14 @@
 //
 // What the load reads off the video's packets: whether this browser can start decoding anywhere,
 // whether a table that calls every frame a keyframe is telling the truth, whether a decoder can start on
-// the frames a table marks, and which frame ffmpeg's decoder starts on. The real mediabunny the app ships reads files written byte by byte
-// (tests/fixtures/mp4Writer), whose frames carry real NAL unit headers; a reader made by hand covers
-// what those files cannot show.
+// the frames a table marks, and which frame ffmpeg's decoder starts on. The real mediabunny the app
+// ships reads files written byte by byte (tests/fixtures/mp4Writer), whose frames carry real NAL unit
+// headers; a reader made by hand covers what those files cannot show.
 
 import * as mediabunny from "mediabunny";
 import { ALL_FORMATS, BlobSource, Input, type EncodedPacket } from "mediabunny";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { extractSampleAnalysis, nalLayout } from "../../src/lib/mp4boxParser";
-import type { NalLayout } from "../../src/lib/nalUnits";
 import { patchedBlob, zeroBasedStssPatch } from "../../src/lib/stssRepair";
 import {
   BROWSER_CANNOT_START,
@@ -24,6 +23,16 @@ import {
   START_SCAN_PACKETS,
 } from "../../src/lib/videoPackets";
 import { type Mp4Options, writeVideoMp4 } from "../fixtures/mp4Writer";
+import {
+  AVC,
+  frame,
+  IDR as IDR_UNIT,
+  NON_REFERENCE as NON_REFERENCE_UNIT,
+  RECOVERS_IN_1,
+  RECOVERS_IN_2,
+  RECOVERY,
+  SLICE as SLICE_UNIT,
+} from "../fixtures/nalUnits";
 import { allSyncSamples } from "../fixtures/samples";
 import { mp4File, parseMp4 } from "./helpers/mp4Files";
 
@@ -88,22 +97,18 @@ function fakeReader(
   return { reader, shownAt };
 }
 
-const AVC: NalLayout = { codec: "avc", lengthSize: 4 };
-
-/** An H.264 frame of one NAL unit `unit`, behind its four-byte length. */
-const avcFrame = (...unit: number[]): Uint8Array => Uint8Array.from([0, 0, 0, unit.length, ...unit]);
-const IDR = avcFrame(0x65, 0x88);
-const SLICE = avcFrame(0x41, 0x9a);
-/** A recovery point SEI then a non-IDR slice: an open GOP's I-frame as x264 writes it. */
-const OPEN = Uint8Array.from([0, 0, 0, 5, 0x06, 0x06, 0x01, 0xc4, 0x80, 0, 0, 0, 2, 0x41, 0x9a]);
-/** A frame no other is decoded from, as x264 writes most B-frames (nal_ref_idc 0). */
-const NON_REFERENCE = avcFrame(0x01, 0x9a);
-/** A recovery point whose picture is whole two reference pictures on (recovery_frame_cnt 2), then a
- * slice of a reference picture, or of one no other is decoded from: a cycle of intra refresh. */
-const GRADUAL = Uint8Array.from([0, 0, 0, 5, 0x06, 0x06, 0x01, 0x71, 0x80, ...SLICE]);
-const GRADUAL_NON_REFERENCE = Uint8Array.from([0, 0, 0, 5, 0x06, 0x06, 0x01, 0x71, 0x80, ...NON_REFERENCE]);
-/** The same whole one reference picture on (recovery_frame_cnt 1, bits 010). */
-const SOONER = Uint8Array.from([0, 0, 0, 5, 0x06, 0x06, 0x01, 0x51, 0x80, ...SLICE]);
+// Whole H.264 frames, each of the NAL units it is packed from.
+const IDR = frame([IDR_UNIT]);
+const SLICE = frame([SLICE_UNIT]);
+/** An open GOP's I-frame as x264 writes it: a recovery point, then a non-IDR slice. */
+const OPEN = frame([RECOVERY, SLICE_UNIT]);
+const NON_REFERENCE = frame([NON_REFERENCE_UNIT]);
+/** The start of a cycle of intra refresh, whose picture is whole two reference pictures on: on a
+ * reference picture, and on one no other is decoded from. */
+const GRADUAL = frame([RECOVERS_IN_2, SLICE_UNIT]);
+const GRADUAL_NON_REFERENCE = frame([RECOVERS_IN_2, NON_REFERENCE_UNIT]);
+/** The same whole one reference picture on. */
+const SOONER = frame([RECOVERS_IN_1, SLICE_UNIT]);
 
 describe("browserCannotStart", () => {
   it("is false for a file whose keyframes this browser can start from", async () => {

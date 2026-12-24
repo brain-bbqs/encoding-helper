@@ -1,39 +1,16 @@
 // Which frames ffmpeg's decoder can start a stream on, read off the frames' own bytes: an H.264 IDR
-// or recovery point, an HEVC IRAP picture; and which H.264 frames others are decoded from. The frames here are NAL units packed the way an MP4 packs
-// them, each behind its length.
+// or recovery point, an HEVC IRAP picture; and which H.264 frames others are decoded from. The
+// frames here are NAL units packed the way an MP4 packs them, each behind its length.
 
 import { describe, expect, it } from "vitest";
 import { decodeStartOf, isReferenceFrame, type NalLayout } from "../../src/lib/nalUnits";
+import { AVC, frame, IDR, NON_REFERENCE, RECOVERS_IN_18, RECOVERS_IN_2, RECOVERY, SLICE } from "../fixtures/nalUnits";
 
-const AVC: NalLayout = { codec: "avc", lengthSize: 4 };
 const HEVC: NalLayout = { codec: "hevc", lengthSize: 4 };
 
-/** `units` packed behind `lengthSize`-byte big-endian lengths, as an MP4 sample holds them. */
-function frame(units: number[][], lengthSize = 4): Uint8Array {
-  return Uint8Array.from(
-    units.flatMap((unit) => [
-      ...Array.from({ length: lengthSize }, (_, i) => (unit.length >>> (8 * (lengthSize - 1 - i))) & 0xff),
-      ...unit,
-    ]),
-  );
-}
-
-// H.264 NAL unit headers: an IDR slice, a slice of any other picture, a data partition, an SPS.
-const IDR = [0x65, 0x88, 0x84];
-const SLICE = [0x41, 0x9a, 0x02];
+// More H.264 NAL units: a data partition, an SPS.
 const PARTITION = [0x02, 0x9a];
 const SPS = [0x67, 0x64, 0x00, 0x0a];
-
-/**
- * An SEI NAL unit holding one recovery point message: recovery_frame_cnt 0, exact_match_flag 1,
- * broken_link_flag 0 and changing_slice_group_idc 0 (bits 1 1 0 00, then the payload's closing 1),
- * as x264 writes ahead of an open GOP's I-frame.
- */
-const RECOVERY = [0x06, 0x06, 0x01, 0xc4, 0x80];
-
-/** The same with a recovery_frame_cnt of 18 (bits 000010011), as x264's intra refresh writes ahead of
- * each cycle of a picture 320 pixels wide. */
-const GRADUAL = [0x06, 0x06, 0x02, 0x09, 0xc4, 0x80];
 
 describe("decodeStartOf an H.264 frame", () => {
   it("starts cleanly on an IDR, whatever comes ahead of it", () => {
@@ -61,9 +38,9 @@ describe("decodeStartOf an H.264 frame", () => {
   });
 
   it("tells a recovery point that recovers gradually, and over how many frames, from none", () => {
-    expect(decodeStartOf(AVC, frame([GRADUAL, SLICE]))).toEqual({ recoveryFrames: 18 });
-    // recovery_frame_cnt 2 (bits 011), exact_match_flag 1, then 0.
-    expect(decodeStartOf(AVC, frame([[0x06, 0x06, 0x01, 0x71, 0x80], SLICE]))).toEqual({ recoveryFrames: 2 });
+    expect(decodeStartOf(AVC, frame([RECOVERS_IN_18, SLICE]))).toEqual({ recoveryFrames: 18 });
+    expect(decodeStartOf(AVC, frame([RECOVERS_IN_2, SLICE]))).toEqual({ recoveryFrames: 2 });
+    // The same with an exact_match_flag of 0.
     expect(decodeStartOf(AVC, frame([[0x06, 0x06, 0x01, 0x61, 0x80], SLICE]))).toEqual({ recoveryFrames: 2 });
     // An SEI of another kind (user data) ahead of the slice.
     expect(decodeStartOf(AVC, frame([[0x06, 0x05, 0x01, 0xc4, 0x80], SLICE]))).toBeNull();
@@ -71,7 +48,7 @@ describe("decodeStartOf an H.264 frame", () => {
 
   it("starts cleanly on an IDR that carries a recovery point too", () => {
     expect(decodeStartOf(AVC, frame([RECOVERY, IDR]))).toBe("clean");
-    expect(decodeStartOf(AVC, frame([GRADUAL, IDR]))).toBe("clean");
+    expect(decodeStartOf(AVC, frame([RECOVERS_IN_18, IDR]))).toBe("clean");
   });
 
   it("reads past the other messages of an SEI to its recovery point", () => {
@@ -135,8 +112,8 @@ describe("isReferenceFrame", () => {
 
   // An SEI's own nal_ref_idc is always 0, and says nothing of the picture.
   it("is false for a frame whose first slice says none does, whatever comes ahead of it", () => {
-    expect(isReferenceFrame(AVC, frame([[0x01, 0x9a]]))).toBe(false);
-    expect(isReferenceFrame(AVC, frame([SPS, [0x01, 0x9a]]))).toBe(false);
+    expect(isReferenceFrame(AVC, frame([NON_REFERENCE]))).toBe(false);
+    expect(isReferenceFrame(AVC, frame([SPS, NON_REFERENCE]))).toBe(false);
     expect(isReferenceFrame(AVC, frame([RECOVERY, SLICE]))).toBe(true);
   });
 
