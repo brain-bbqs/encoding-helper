@@ -48,6 +48,14 @@ export function factGrid(rows: FactRow[]): HTMLDivElement {
   return grid;
 }
 
+/** A glyph-only button, whose tooltip doubles as its accessible name. */
+export function iconButton(cls: string, glyph: string, label: string): HTMLButtonElement {
+  const b = button(cls, glyph);
+  b.title = label;
+  b.setAttribute("aria-label", label);
+  return b;
+}
+
 /** A verdict drawn as a badge, on the page and in the Full Analysis document alike. */
 export function badgeEl(badge: Badge): HTMLSpanElement {
   return h("span", "badge " + badge.tone, badge.text);

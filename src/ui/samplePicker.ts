@@ -7,7 +7,9 @@
 // thing to do here, which is to say *where*.
 //
 // The frame under the band's start is decoded and shown above it, because scanning a recording means
-// looking at it: a time in seconds says nothing about whether the animal is in shot.
+// looking at it: a time in seconds says nothing about whether the animal is in shot. It zooms and
+// pans as the Side-by-Side player does, and stays where it was put while the band moves, so one spot
+// can be watched across the recording.
 
 import { h } from "@brain-bbqs/ui";
 import type { CanvasSink } from "mediabunny";
@@ -16,6 +18,7 @@ import { stretchStart } from "../lib/mp4boxParser";
 import { clampWindowStart, fmtClock, rulerEdgeClass, rulerMarks, SAMPLE_SECONDS } from "../lib/sampleTimeline";
 import { sampledEncode, state } from "../lib/state";
 import type { SampleWindow } from "../lib/types";
+import { zoomRow } from "./zoomPan";
 
 /** How far the arrow keys move the window, and the coarser step Shift gives them. */
 const STEP_SECONDS = 1;
@@ -40,12 +43,17 @@ export function samplePicker(): SamplePicker | null {
   const windowSeconds = Math.min(SAMPLE_SECONDS, total);
 
   const wrap = h("div", "sample-picker");
-  const preview = h("canvas", "sample-preview");
+  const preview = h("canvas");
+  const pixelGrid = h("div", "pixel-grid");
+  // The box the frame is fitted to, which the zoomed canvas moves inside of, as in the player.
+  const previewPane = h("div", "compare-pane sample-preview");
+  previewPane.append(preview, pixelGrid);
   const previewWrap = h("div", "sample-preview-wrap");
-  previewWrap.append(preview);
+  previewWrap.append(previewPane);
   const previewNote = h("div", "sample-preview-note");
   previewWrap.append(previewNote);
-  wrap.append(previewWrap);
+  // Shown with the first frame, by the same class: there is nothing to zoom before it.
+  wrap.append(previewWrap, zoomRow(previewPane, [preview], [pixelGrid], "Zoom the sample preview"));
 
   const trackPad = h("div", "sample-track-pad");
   const track = h("div", "sample-track");
@@ -107,6 +115,9 @@ export function samplePicker(): SamplePicker | null {
         if (!ctx) return;
         preview.width = frame.canvas.width;
         preview.height = frame.canvas.height;
+        // The frame's own size rather than the track's coded one, which on a rotated video is turned.
+        previewPane.style.setProperty("--frame-width", String(preview.width));
+        previewPane.style.setProperty("--frame-height", String(preview.height));
         ctx.drawImage(frame.canvas, 0, 0);
         previewWrap.classList.add("has-frame");
         previewNote.textContent = "";
