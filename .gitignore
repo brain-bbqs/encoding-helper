@@ -4,6 +4,7 @@ coverage/
 reports/
 *.log
 storybook-static/
+screenshots/
 test-results/
 playwright-report/
 

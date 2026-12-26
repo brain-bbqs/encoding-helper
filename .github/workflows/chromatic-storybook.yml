@@ -5,19 +5,23 @@ name: Chromatic (Storybook)
 # or a branch Dependabot pushed, whose runs get no project token, from `chromatic-publish.yml`, which
 # runs from the default branch.
 
+# Switched off while Argos (argos.yml) is on trial. To switch it back on, replace `workflow_dispatch`
+# with the triggers commented out below it. A run started by hand only builds: `publish` uploads for
+# pushes and pull requests alone.
 on:
-  # Merges to main, which become the baselines.
-  push:
-    branches:
-      - main
-  # A pull request is built once it is up for review: when opened ready or marked ready, and on each
-  # push after that. `ready_for_review` is not among the default types.
-  pull_request:
-    types:
-      - opened
-      - synchronize
-      - reopened
-      - ready_for_review
+  workflow_dispatch:
+  # # Merges to main, which become the baselines.
+  # push:
+  #   branches:
+  #     - main
+  # # A pull request is built once it is up for review: when opened ready or marked ready, and on each
+  # # push after that. `ready_for_review` is not among the default types.
+  # pull_request:
+  #   types:
+  #     - opened
+  #     - synchronize
+  #     - reopened
+  #     - ready_for_review
 
 permissions:
   contents: read
