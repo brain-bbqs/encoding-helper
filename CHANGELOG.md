@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.38
+
+#### 🏠 Internal
+
+- Tried Argos in place of Chromatic for the visual snapshots, now covering Firefox and WebKit too; the app behaves as before ([#121](https://github.com/brain-bbqs/encoding-helper/pull/121))
+
 ## 1.5.37
 
 #### 🏠 Internal
