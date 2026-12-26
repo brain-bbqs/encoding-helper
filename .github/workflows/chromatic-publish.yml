@@ -12,6 +12,7 @@ name: Chromatic publish
 # snapshotted in full. GitHub reports this run on the default branch, not on the pull request, so it
 # reports its result on the built commit itself.
 
+# Idle while the two workflows below are switched off (see their `on:`).
 on:
   workflow_run:
     # Exactly the `name:` values of the two build workflows.
