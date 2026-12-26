@@ -14,6 +14,7 @@ import {
   FRAME_TICKS,
   type Mp4Edit,
   mp4Edit as edit,
+  type Mp4Options,
   TIMESCALE,
   writeVideoMp4,
 } from "../fixtures/mp4Writer";
@@ -52,11 +53,17 @@ async function mediabunnyTimes(bytes: Uint8Array<ArrayBuffer>): Promise<Times> {
 
 // Each list with the time the app shows the first frame at under it, which says the list reached
 // both readers rather than both passing over a box they could not read.
-const LISTS: { name: string; edits: Mp4Edit[] | undefined; first: number }[] = [
+const LISTS: { name: string; edits: Mp4Edit[] | undefined; options?: Mp4Options; first: number }[] = [
   { name: "no edit list", edits: undefined, first: FIRST / TIMESCALE },
   { name: "x264's edit, starting the video at its first frame", edits: [edit(900, FIRST)], first: 0 },
   // 33 ms is 506.88 of the track's ticks, so the empty edit is rounded into them.
   { name: "an empty edit ahead of the edit", edits: [edit(33, -1), edit(900, FIRST)], first: 507 / TIMESCALE },
+  {
+    name: "an empty edit and an edit in 64 bits",
+    edits: [edit(33, -1), edit(900, FIRST)],
+    options: { longEdits: true },
+    first: 507 / TIMESCALE,
+  },
   {
     name: "an edit of no length ahead of the others",
     edits: [edit(0, 5000), edit(0, -1), edit(900, FIRST)],
@@ -69,8 +76,8 @@ const LISTS: { name: string; edits: Mp4Edit[] | undefined; first: number }[] = [
 ];
 
 describe("the app's frame times against mediabunny's", () => {
-  it.each(LISTS)("are the same with $name", async ({ edits, first }) => {
-    const bytes = writeVideoMp4(edits);
+  it.each(LISTS)("are the same with $name", async ({ edits, options, first }) => {
+    const bytes = writeVideoMp4(edits, options);
     const app = await appTimes(bytes);
     expect(app).toEqual(await mediabunnyTimes(bytes));
     expect(app.frames).toHaveLength(27);
