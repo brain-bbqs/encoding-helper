@@ -48,6 +48,11 @@ describe("the ffmpeg core's pins", () => {
     ]);
   });
 
+  it("are checked on an insecure origin too, where there is no Web Crypto to do it", async () => {
+    vi.stubGlobal("crypto", {});
+    expect(await pinnedBlobUrls(FFMPEG_CORE)).toHaveLength(2);
+  });
+
   it.each([
     ["ffmpeg-core.js", SCRIPT.url],
     ["ffmpeg-core.wasm", WASM.url],

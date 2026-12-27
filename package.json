@@ -30,6 +30,7 @@
     "@brain-bbqs/utils": "^0.2.0",
     "@ffmpeg/ffmpeg": "^0.12.15",
     "@ffmpeg/util": "^0.12.2",
+    "hash-wasm": "^4.13.0",
     "mediabunny": "1.66.5",
     "mp4box": "^2.6.0"
   },
