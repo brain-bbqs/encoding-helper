@@ -4,7 +4,7 @@
 
 #### 🏠 Internal
 
-- The in-browser encoder's files are now checked before they run, and refused if they are not the ones this app was built with ([#PRNUM](https://github.com/brain-bbqs/encoding-helper/pull/PRNUM))
+- The in-browser encoder's files are now checked before they run, and refused if they are not the ones this app was built with ([#123](https://github.com/brain-bbqs/encoding-helper/pull/123))
 
 ## 1.5.40
 
