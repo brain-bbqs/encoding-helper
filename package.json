@@ -1,6 +1,6 @@
 {
   "name": "encoding-helper",
-  "version": "1.5.40",
+  "version": "1.5.41",
   "private": true,
   "description": "A didactic, in-browser video encoding lab: inspect MP4/H.264 structure, learn how encoding works, run empirical seeking tests, and re-encode video directly in the browser.",
   "type": "module",
@@ -40,6 +40,7 @@
     "@brain-bbqs/test-utils": "^0.3.0",
     "@chromatic-com/playwright": "^1.1.2",
     "@eslint/js": "10.0.1",
+    "@ffmpeg/core": "0.12.10",
     "@playwright/test": "^1.66.1",
     "@storybook/addon-vitest": "^11.1.0",
     "@storybook/html-vite": "^11.0.7",

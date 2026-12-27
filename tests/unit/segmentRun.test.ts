@@ -50,7 +50,8 @@ const mb = vi.hoisted(() => ({ duration: 1.9, opened: 0 }));
 
 const fetchFile = vi.hoisted(() => vi.fn());
 
-vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
+vi.mock("@ffmpeg/util", () => ({ fetchFile }));
+vi.mock("../../src/lib/pinned", () => ({ pinnedBlobUrls: () => Promise.resolve(["blob:core", "blob:core"]) }));
 
 // The real client transfers the buffer each write is handed, which detaches the caller's view, and
 // the real core counts an exec in flight from the moment it is called, so terminate() fails it.

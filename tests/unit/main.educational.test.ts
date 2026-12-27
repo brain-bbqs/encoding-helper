@@ -34,9 +34,9 @@ vi.mock("../../src/ui/encodeTab", () => ({ renderEncodeTab: () => {} }));
 vi.mock("../../src/ui/analysisTab", () => ({ renderAnalysisTab: () => {} }));
 
 vi.mock("@ffmpeg/util", () => ({
-  toBlobURL: () => Promise.resolve("blob:core"),
   fetchFile: () => Promise.resolve(new Uint8Array(8)),
 }));
+vi.mock("../../src/lib/pinned", () => ({ pinnedBlobUrls: () => Promise.resolve(["blob:core", "blob:core"]) }));
 vi.mock("@ffmpeg/ffmpeg", () => {
   class FakeFFmpeg {
     on(): void {}

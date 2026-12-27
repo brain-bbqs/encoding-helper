@@ -58,11 +58,11 @@ const core = vi.hoisted(() => ({
   deleteError: null as unknown,
 }));
 
-vi.mock("@ffmpeg/util", () => ({
-  toBlobURL: () => {
-    core.blobUrls++;
+vi.mock("../../src/lib/pinned", () => ({
+  pinnedBlobUrls: (files: readonly unknown[]) => {
+    core.blobUrls += files.length;
     if (core.blobError) return Promise.reject(core.blobError);
-    return (core.blob ? core.blob() : Promise.resolve()).then(() => "blob:core");
+    return (core.blob ? core.blob() : Promise.resolve()).then(() => files.map(() => "blob:core"));
   },
 }));
 

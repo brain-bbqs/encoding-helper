@@ -32,7 +32,7 @@ export interface CoreControl {
   phase: string;
   /** Holds a call until the returned promise settles; null answers it at once (next macrotask). */
   hold: ((kind: CallKind, core: number, path: string) => Promise<void> | null) | null;
-  /** Holds the core download (toBlobURL) while set. */
+  /** Holds the core download (pinnedBlobUrls) while set. */
   download: Promise<void> | null;
   /** How many cores have been constructed. */
   seq: number;

@@ -55,7 +55,8 @@ const slow = vi.hoisted(() => ({
 
 const fetchFile = vi.hoisted(() => vi.fn());
 
-vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core"), fetchFile }));
+vi.mock("@ffmpeg/util", () => ({ fetchFile }));
+vi.mock("../../src/lib/pinned", () => ({ pinnedBlobUrls: () => Promise.resolve(["blob:core", "blob:core"]) }));
 
 // ffmpeg.wasm is faked at the core alone, with the fake segmentRun's tests use: the real engine, pool
 // and run code sit between the tab and it, so a sweep here is the sweep the page runs.
