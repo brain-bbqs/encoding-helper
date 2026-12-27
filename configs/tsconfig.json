@@ -5,9 +5,12 @@
   },
   "include": [
     "../src",
+    "argosLaunchOptions.ts",
     "vite.config.ts",
     "vitest.config.ts",
+    "vitest.argos.config.ts",
     "playwright.config.ts",
+    "playwright.argos.config.ts",
     "playwright.chromatic.config.ts",
     "storybook/main.ts",
     "storybook/preview.ts"

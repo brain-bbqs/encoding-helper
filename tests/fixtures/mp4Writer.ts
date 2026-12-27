@@ -68,7 +68,8 @@ const SAMPLE_BYTES = 16;
 type Bytes = Uint8Array<ArrayBuffer>;
 type Part = Uint8Array | number[];
 
-function concat(parts: Part[]): Bytes {
+/** `parts` end to end. */
+export function concat(parts: Part[]): Bytes {
   const arrays = parts.map((p) => (p instanceof Uint8Array ? p : Uint8Array.from(p)));
   const out = new Uint8Array(arrays.reduce((sum, a) => sum + a.length, 0));
   let at = 0;
@@ -92,7 +93,8 @@ function fourCc(type: string): number[] {
   return [...type].map((c) => c.charCodeAt(0));
 }
 
-const zeros = (n: number): number[] => new Array<number>(n).fill(0);
+/** `n` bytes of 0. */
+export const zeros = (n: number): number[] => new Array<number>(n).fill(0);
 
 /** A box of `type` around `parts`. */
 export function box(type: string, ...parts: Part[]): Bytes {
@@ -100,7 +102,8 @@ export function box(type: string, ...parts: Part[]): Bytes {
   return concat([u32(8 + body.length), fourCc(type), body]);
 }
 
-function fullBox(type: string, version: number, flags: number, ...parts: Part[]): Bytes {
+/** A box of `type` that starts with a version and flags. */
+export function fullBox(type: string, version: number, flags: number, ...parts: Part[]): Bytes {
   return box(type, [version, (flags >>> 16) & 0xff, (flags >>> 8) & 0xff, flags & 0xff], ...parts);
 }
 
@@ -122,15 +125,23 @@ export interface Mp4Options {
   /** The movie's ticks per second, which the edit list's lengths are counted in: MOVIE_TIMESCALE
    * unless given, or 600 as QuickTime counts them. */
   movieTimescale?: number;
+  /** Writes the edit list's lengths and media times in 64 bits (its version 1), as ffmpeg does for an
+   * edit too long for 32. */
+  longEdits?: boolean;
   /** The sync sample table's entries as written, counting from 1, in place of the keyframes' own. */
   syncSamples?: number[];
   /** Writes a partial sync sample table (`stps`) with these entries, counting from 1, as ffmpeg does
    * for an open-GOP MPEG-2 stream in a MOV: the I-frames whose GOP's first B-frames are decoded from
    * the GOP before, which its sync sample table leaves out. */
   partialSync?: number[];
+  /** Writes a video track's frames in the format's other tables for their sizes (`stz2`) and their
+   * place (`co64`), beside those a file may add: their dependencies, priorities and groups. */
+  otherTables?: boolean;
   /** The file's tracks, in the moov's order and numbered from 1: the H.264 video track alone unless
    * given. Every video track holds the same frames, under the edit list and the options above. */
   tracks?: Mp4Track[];
+  /** Boxes written at the end of the moov, after its tracks. */
+  moovBoxes?: Bytes[];
 }
 
 /** One track of the file (see Mp4Options.tracks). */
@@ -152,6 +163,8 @@ export interface Mp4Track {
   enabled?: boolean;
   /** The tracks its `chap` reference names, as a QuickTime movie names its chapter tracks. */
   chapters?: number[];
+  /** Boxes written at the end of a video track's sample entry, after its decoder configuration. */
+  entryBoxes?: Bytes[];
 }
 
 /** Every frame in decode order: its decode and composition times and whether it is a keyframe. */
@@ -220,6 +233,7 @@ function visualEntry(track: Mp4Track): Bytes {
     u16(0x18), // depth
     u16(0xffff), // pre_defined: -1
     ...config,
+    ...(track.entryBoxes ?? []),
   );
 }
 
@@ -270,16 +284,17 @@ function trak(
       stbl,
     ),
   );
+  const time = (n: number): number[] => [...(options.longEdits ? u32(n < 0 ? -1 : 0) : []), ...u32(n)];
   const elst =
     edits && !audio
       ? box(
           "edts",
           fullBox(
             "elst",
-            0,
+            options.longEdits ? 1 : 0,
             0,
             u32(edits.length),
-            ...edits.map((e) => [...u32(e.segmentDuration), ...u32(e.mediaTime), ...u32(e.rate ?? 0x10000)]),
+            ...edits.map((e) => [...time(e.segmentDuration), ...time(e.mediaTime), ...u32(e.rate ?? 0x10000)]),
           ),
         )
       : [];
@@ -318,8 +333,20 @@ function videoTable(track: Mp4Track, payloadAt: number, options: Mp4Options): By
     options.noStss ? [] : fullBox("stss", 0, 0, u32(syncNumbers.length), ...syncNumbers.map(u32)),
     options.partialSync ? fullBox("stps", 0, 0, u32(options.partialSync.length), ...options.partialSync.map(u32)) : [],
     fullBox("stsc", 0, 0, u32(1), u32(1), u32(all.length), u32(1)),
-    fullBox("stsz", 0, 0, u32(0), u32(all.length), ...all.map(() => u32(SAMPLE_BYTES))),
-    fullBox("stco", 0, 0, u32(1), u32(payloadAt)),
+    ...(options.otherTables
+      ? [
+          fullBox("stz2", 0, 0, u32(16), u32(all.length), ...all.map(() => u16(SAMPLE_BYTES))),
+          fullBox("co64", 0, 0, u32(1), u32(0), u32(payloadAt)),
+          fullBox("sdtp", 0, 0, zeros(all.length)),
+          fullBox("stdp", 0, 0, zeros(2 * all.length)),
+          fullBox("sbgp", 0, 0, fourCc("roll"), u32(1), u32(all.length), u32(1)),
+          // A group every frame is in by default, so with no sbgp of its own.
+          fullBox("sgpd", 2, 0, fourCc("rap "), u32(1), u32(1), [0]),
+        ]
+      : [
+          fullBox("stsz", 0, 0, u32(0), u32(all.length), ...all.map(() => u32(SAMPLE_BYTES))),
+          fullBox("stco", 0, 0, u32(1), u32(payloadAt)),
+        ]),
   );
 }
 
@@ -366,7 +393,7 @@ function moov(edits: Mp4Edit[] | undefined, mdatPayloadAt: number, options: Mp4O
     zeros(24),
     u32(tracks.length + 1),
   );
-  return box("moov", mvhd, ...traks);
+  return box("moov", mvhd, ...traks, ...(options.moovBoxes ?? []));
 }
 
 /** One track's samples, as the mdat holds them. */

@@ -1,0 +1,106 @@
+name: Argos
+
+# Takes the visual snapshots of the Storybook stories and of the built app, and uploads them to Argos
+# (https://argos-ci.com) as two builds of one project, `storybook` and `playwright`. There is no
+# project token: Argos checks each upload against this workflow run through its GitHub App ("tokenless
+# authentication" in the Argos project's settings), which also covers a fork's pull request and
+# Dependabot's, whose runs get no secrets.
+
+on:
+  # Merges to main, which become the baselines.
+  push:
+    branches:
+      - main
+  # A pull request is built once it is up for review: when opened ready or marked ready, and on each
+  # push after that. `ready_for_review` is not among the default types.
+  pull_request:
+    types:
+      - opened
+      - synchronize
+      - reopened
+      - ready_for_review
+
+permissions:
+  contents: read
+
+jobs:
+  argos:
+    name: Run Argos
+    # Drafts are skipped here rather than by the trigger, so that a required check reports as skipped
+    # instead of staying pending. A fork running this on its own pushes has no Argos project.
+    if: >-
+      github.event.repository.fork == false
+      && (github.event_name == 'push' || github.event.pull_request.draft == false)
+    # Pinned rather than ubuntu-latest: the screenshots are taken on this machine, so a runner image
+    # bump (system fonts, rasterizer) shifts their pixels with no code change to explain it.
+    runs-on: ubuntu-24.04
+    env:
+      # Read by the shared Vite and Storybook configs (the name is historical): pins the footer's
+      # version string so a version bump alone does not change every screenshot.
+      CHROMATIC_STATIC_VERSION: "true"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          # The commit Argos reports on, rather than the merge commit a pull request would otherwise
+          # check out.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Report the runner image
+        # The ubuntu-24.04 label is not a fixed machine: the image behind it is rebuilt roughly
+        # weekly, and a new one brings new fonts and rasterizer libraries, which move text pixels
+        # on their own. Printed so a snapshot diff with no code change behind it can be checked
+        # against the image its baseline was drawn on. The CPU is printed too: the label lands on
+        # machines with and without AVX-512, which is what the fixture encode used to depend on.
+        run: |
+          echo "Runner image: ${ImageOS:-unknown} ${ImageVersion:-unknown}"
+          echo "CPU: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)"
+          if grep -qw avx512f /proc/cpuinfo; then echo "AVX-512: yes"; else echo "AVX-512: no"; fi
+
+      - name: Set up Node
+        uses: actions/setup-node@v7
+        with:
+          node-version-file: package.json
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install ffmpeg
+        # Builds the video the tests load in place of the sample file this app used to
+        # ship with; see tests/fixtures/demoVideo.ts. Version pinned (matching the
+        # ubuntu-24.04 runner above): an apt-served point release re-encodes the fixture
+        # to slightly different pixels, which show up as unrelated snapshot diffs since
+        # that video appears directly in the app's canvas/thumbnail previews. The libraries
+        # are pinned too, because the encode happens in them (libx264, the AAC encoder, the
+        # muxer) and the ffmpeg package asks only for "this version or newer" of each.
+        env:
+          FFMPEG: 7:6.1.1-3ubuntu5
+          X264: 2:0.164.3108+git31e19f9-1
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            "ffmpeg=$FFMPEG" "libavcodec60=$FFMPEG" "libavdevice60=$FFMPEG" "libavfilter9=$FFMPEG" \
+            "libavformat60=$FFMPEG" "libavutil58=$FFMPEG" "libpostproc57=$FFMPEG" \
+            "libswresample4=$FFMPEG" "libswscale7=$FFMPEG" "libx264-164=$X264"
+
+      - name: Install Playwright browsers
+        # Firefox and WebKit for the pages alone; the stories are taken in Chromium.
+        run: npx playwright install chromium firefox webkit --with-deps
+
+      - name: Snapshot the Storybook stories
+        run: npm run test:argos:storybook
+
+      - name: Snapshot the app's pages
+        # Its own build in Argos, so it is worth having even when the stories failed.
+        if: ${{ !cancelled() }}
+        run: npm run test:argos
+
+      - name: Report the fixture video's hash
+        # The fixture is re-encoded on every run (tests/fixtures/demoVideo.ts) and its bytes reach
+        # the snapshots, so an encode that came out different is a visual change with nothing in
+        # the diff to explain it. Printed rather than asserted against a stored hash: the expected
+        # value would have to be re-pinned for every ffmpeg version.
+        if: always()
+        run: sha256sum tests/fixtures/.generated/* || echo "No generated fixture to hash."
