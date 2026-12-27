@@ -8,8 +8,9 @@
 //
 // It is deliberately shaped like the reference demo: thirty seconds, a three-second GOP, a CRF
 // encode (so the bitrate plot has a shape rather than a flat line), AAC audio, and faststart. The
-// same video written as fragments sits beside it for the tests of how such files are read, and a
-// short one in the demo set's Motion JPEG for those of a codec no browser decodes.
+// same video written as fragments sits beside it for the tests of how such files are read, a short one
+// in the demo set's Motion JPEG for those of a codec no browser decodes, and a short one encoded with
+// intra refresh for those of keyframes a decoder cannot start on.
 
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync } from "node:fs";
@@ -64,8 +65,22 @@ export function buildMjpegFixtureVideo(): string {
   return buildVideo(join(FIXTURE_DIR, "demo-mjpeg.mov"), MJPEG_FIXTURE_SECONDS, output);
 }
 
-/** The reference encode's output options, written into the container `movflags` describe. */
-function h264Output(movflags: string): string[] {
+/** How many frames the intra-refresh fixture has. */
+export const INTRA_REFRESH_FIXTURE_FRAMES = 6 * FIXTURE_FPS;
+
+/**
+ * Six seconds of the same video encoded with x264's intra refresh, built if it is not already there:
+ * after its first frame no picture stands on its own, and each cycle that rebuilds the picture, one
+ * strip a frame, starts on a recovery point that ffmpeg marks a keyframe. Returns its path.
+ */
+export function buildIntraRefreshFixtureVideo(): string {
+  const seconds = INTRA_REFRESH_FIXTURE_FRAMES / FIXTURE_FPS;
+  return buildVideo(join(FIXTURE_DIR, "intra-refresh.mp4"), seconds, h264Output("+faststart", "intra-refresh=1"));
+}
+
+/** The reference encode's output options, written into the container `movflags` describe, with any
+ * further `x264Params` on top. */
+function h264Output(movflags: string, ...x264Params: string[]): string[] {
   return [
     "-c:v",
     "libx264",
@@ -81,7 +96,7 @@ function h264Output(movflags: string): string[] {
     // few bitrate-plot steps moved between builds. This pins both to the portable versions,
     // at no measurable cost; -cpuflags above does not reach x264, which detects the CPU itself.
     "-x264-params",
-    "cpu-independent=1",
+    ["cpu-independent=1", ...x264Params].join(":"),
     "-preset",
     "veryfast",
     "-crf",

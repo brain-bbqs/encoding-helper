@@ -121,11 +121,12 @@ function mediabunnySource(
 }
 
 /**
- * The parse's analysis as the video's own packets correct it (see lib/videoPackets), and why this
- * browser cannot show its frames, if it cannot. A table that calls every frame a keyframe in a stream
- * whose frames say otherwise is emptied, so its stretches are trimmed rather than cut at frames that
- * cannot be decoded on their own. The keyframe check looks no further into the file than
- * `readableSeconds`, where it stops being readable.
+ * The parse's analysis as the video's own packets correct it (see lib/videoPackets), why this browser
+ * cannot show its frames, if it cannot, and whether a decoder cannot start on the keyframes. A table that
+ * calls every frame a keyframe in a stream whose frames say otherwise is emptied, as is one whose
+ * keyframes a decoder cannot start on, so its stretches are trimmed rather than cut at frames that cannot
+ * be decoded on their own. The keyframe checks look no further into the file than `readableSeconds`,
+ * where it stops being readable.
  *
  * The frames a trim counts start where ffmpeg's decoder does, which is looked for only on a file that
  * is trimmed: on a recording begun part-way into a long GOP that is hundreds of packets, tens of
@@ -138,21 +139,25 @@ async function readVideo(
   analysis: SampleAnalysis,
   layout: NalLayout | null,
   readableSeconds: number,
-): Promise<{ analysis: SampleAnalysis; undecodable: string | null }> {
+): Promise<{ analysis: SampleAnalysis; undecodable: string | null; keyframesUnstartable: boolean }> {
   const codecReason = await undecodableReason(meta);
-  if (!meta.videoTrack) return { analysis, undecodable: codecReason };
+  if (!meta.videoTrack) return { analysis, undecodable: codecReason, keyframesUnstartable: false };
   const reader = packetReader(mb, meta.videoTrack);
   const findings = await readPacketFindings(reader, {
     samples: analysis.samples,
+    keyframeTimesSec: analysis.keyframeTimestampsSec,
+    layout,
     readableSeconds,
     browserDecodes: codecReason == null,
   });
-  const read = findings.keyframesMislabelled ? withoutKeyframes(analysis) : analysis;
+  const { keyframesUnstartable } = findings;
+  const read = findings.keyframesMislabelled || keyframesUnstartable ? withoutKeyframes(analysis) : analysis;
   // The codec first: no frame decodes at all, wherever it would start.
   const undecodable = codecReason ?? (findings.browserCannotStart ? BROWSER_CANNOT_START : null);
-  if (canCutStretches(read)) return { analysis: read, undecodable };
+  if (canCutStretches(read)) return { analysis: read, undecodable, keyframesUnstartable };
   const start = await ffmpegDecodeStart(reader, layout);
-  return { analysis: { ...read, frameTimesSec: framesDecodedFrom(read.samples, start) }, undecodable };
+  const frameTimesSec = framesDecodedFrom(read.samples, start);
+  return { analysis: { ...read, frameTimesSec }, undecodable, keyframesUnstartable };
 }
 
 /** What a load was asked to open: a File the reader picked or dropped, or a URL to fetch. */
@@ -247,6 +252,7 @@ async function loadSource(els: AppElements, callbacks: FileLoadingCallbacks, req
     state.hasBFrames = analysis.hasBFrames;
     state.keyframeTimestampsSec = analysis.keyframeTimestampsSec;
     state.keyframeSeekTimesSec = analysis.keyframeSeekTimesSec;
+    state.keyframesUnstartable = read.keyframesUnstartable;
     state.decodeLagSec = analysis.decodeLagSec;
     state.unreadableFromSec = analysis.unreadableFromSec;
     state.frameTimesSec = analysis.frameTimesSec;

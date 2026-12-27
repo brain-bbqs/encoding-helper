@@ -1,10 +1,16 @@
 # Changelog
 
-## 1.5.40
+## 1.5.41
 
 #### 🚀 Enhancement
 
 - The Reencode tab's sample preview zooms and pans like the Side-by-Side player, and both zoom by wheel only with Ctrl or Cmd held ([#117](https://github.com/brain-bbqs/encoding-helper/pull/117))
+
+## 1.5.40
+
+#### 🐛 Bug Fix
+
+- Side-by-Side and Compare Quality now work on H.264 videos that use intra refresh or mark keyframes a decoder cannot start on, which Inspect now explains ([#118](https://github.com/brain-bbqs/encoding-helper/pull/118))
 
 ## 1.5.39
 
