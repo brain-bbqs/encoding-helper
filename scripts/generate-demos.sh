@@ -400,7 +400,7 @@ demo gop yes bframes8 mp4 \
 # each refresh starts, and those are what ffmpeg marks as the file's keyframes.
 demo gop yes intrarefresh mp4 \
   "Intra refresh: keyframes a decoder cannot start on" \
-  "No whole keyframe after the first frame: each refresh rebuilds the picture a strip at a time, which live streams use to avoid bitrate spikes. The file still marks where every refresh starts as a keyframe, though a decoder starting there shows a broken picture until it completes. So the GOP card shows dashes and says why, and Side-by-Side trims its stretches out of the whole video." \
+  "No whole keyframe after the first frame: each refresh rebuilds the picture a strip at a time, which live streams use to avoid bitrate spikes. The file still marks where every refresh starts as a keyframe, though a decoder starting there has no whole picture to show until the refresh completes, a second or two later. So the GOP card shows dashes and says why, and Side-by-Side trims its segment out of the whole video." \
   -- -i "$SRC" $STRIP $X264 -g 90 -x264-params intra-refresh=1 -an $FS
 
 # --- Bitrate behaviour -------------------------------------------------------
