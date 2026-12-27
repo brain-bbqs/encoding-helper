@@ -396,6 +396,13 @@ demo gop yes bframes8 mp4 \
   "Runs of eight B-frames between anchors (-bf 8, adaptive placement off), the compression-over-latency extreme. The GOP view shows long B runs; decode order diverges far from presentation order." \
   -- -i "$SRC" $STRIP $X264 -g 90 -bf 8 -x264-params b-adapt=0 -an $FS
 
+# Past its first frame x264 writes no I-frame here, only a recovery point where
+# each refresh starts, and those are what ffmpeg marks as the file's keyframes.
+demo gop yes intrarefresh mp4 \
+  "Intra refresh: keyframes a decoder cannot start on" \
+  "No whole keyframe after the first frame: each refresh rebuilds the picture a strip at a time, which live streams use to avoid bitrate spikes. The file still marks where every refresh starts as a keyframe, though a decoder starting there shows a broken picture until it completes. So the GOP card shows dashes and says why, and Side-by-Side trims its stretches out of the whole video." \
+  -- -i "$SRC" $STRIP $X264 -g 90 -x264-params intra-refresh=1 -an $FS
+
 # --- Bitrate behaviour -------------------------------------------------------
 
 # CBR holds its rate across the 1600k (2-second) buffer, not within every
