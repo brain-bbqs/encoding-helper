@@ -1,10 +1,22 @@
 # Changelog
 
-## 1.5.38
+## 1.5.40
 
 #### 🚀 Enhancement
 
 - The Reencode tab's sample preview zooms and pans like the Side-by-Side player, and both zoom by wheel only with Ctrl or Cmd held ([#117](https://github.com/brain-bbqs/encoding-helper/pull/117))
+
+## 1.5.39
+
+#### 🐛 Bug Fix
+
+- Older QuickTime movies and some other files that failed to open now do, and large fast-start videos take far less memory to load ([#120](https://github.com/brain-bbqs/encoding-helper/pull/120))
+
+## 1.5.38
+
+#### 🏠 Internal
+
+- Tried Argos in place of Chromatic for the visual snapshots, now covering Firefox and WebKit too; the app behaves as before ([#121](https://github.com/brain-bbqs/encoding-helper/pull/121))
 
 ## 1.5.37
 

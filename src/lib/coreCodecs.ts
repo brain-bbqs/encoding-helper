@@ -62,10 +62,10 @@ export function mp4HoldsAudio(entry: string | null): boolean {
 
 /**
  * The container a stretch of the loaded file is copied into ahead of its encodes (see
- * AppState.cutContainer), of a file whose video track `video` is (listed by mp4box or not, under the
- * sample entry `entry`, see ChosenVideoTrack and sampleEntryCodec) and whose audio fits an MP4 or not.
+ * AppState.cutContainer), of a file whose video track `video` is (listed or not, under the sample
+ * entry `entry`, see ChosenVideoTrack and sampleEntryCodec) and whose audio fits an MP4 or not.
  *
- * An MP4 where both fit one: video mp4box lists a track for, or held under an MP4's own `mp4v`
+ * An MP4 where both fit one: video whose track is listed, or held under an MP4's own `mp4v`
  * (MPEG-4 Part 2, MPEG-2, Motion JPEG, PNG and JPEG 2000 alike), beside audio mp4HoldsAudio holds. A
  * MOV otherwise, whose muxer takes the ProRes, DNxHR, QuickTime Motion JPEG, PCM and G.711 an MP4's
  * refuses. ffmpeg's MOV muxer refuses the Opus and Vorbis an MP4 holds ("opus only supported in MP4"),

@@ -1,6 +1,6 @@
-import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry, MP4BoxTrak } from "mp4box";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChunkedSource } from "../../src/lib/chunkedSource";
+import type { ISOFile, MP4BoxEditListEntry, MP4BoxInfo, MP4BoxSampleEntry, MP4BoxTrak } from "../../src/lib/mp4box";
 import {
   canCutStretches,
   chooseVideoTrack,
@@ -29,7 +29,10 @@ import { capArguments } from "./helpers/arguments";
 // The parser drives mp4box rather than implementing it, so the file object it is handed is a stub:
 // what these cases pin down is the feeding loop around it, not mp4box's own box parsing.
 const createFile = vi.hoisted(() => vi.fn());
-vi.mock("mp4box", () => ({ default: { createFile } }));
+vi.mock("../../src/lib/mp4box", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../../src/lib/mp4box")>()),
+  createMp4BoxFile: createFile,
+}));
 
 describe("nearestKeyframeAtOrBefore", () => {
   const keyframes = [0, 2, 4.5, 10];
@@ -317,7 +320,7 @@ describe("extractDeclaredBitrate", () => {
   it("does not mistake another track's btrt for the requested one", () => {
     const file = isoFileWith([
       { trackId: 1, entries: [{ type: "avc1" }] },
-      { trackId: 2, entries: [{ type: "mp4a", btrt: { maxBitrate: 128_000, avgBitrate: 128_000 } }] },
+      { trackId: 2, entries: [{ type: "hvc1", btrt: { maxBitrate: 128_000, avgBitrate: 128_000 } }] },
     ]);
     expect(extractDeclaredBitrate(file, 1)).toBeNull();
     expect(extractDeclaredBitrate(file, 2)).toEqual({ avgBitrate: 128_000, maxBitrate: 128_000 });
@@ -379,14 +382,13 @@ function stubMp4BoxFile(): ISOFile & { appended: number[]; flushed: number; list
     appended: [] as number[],
     flushed: 0,
     listed: [] as MP4BoxTrak[],
-    onReady: undefined,
-    onError: undefined,
+    boxes: [],
     buildTrakSampleLists(trak: MP4BoxTrak) {
       file.listed.push(trak);
     },
     appendBuffer(buf: ArrayBuffer & { fileStart: number }) {
       file.appended.push(buf.fileStart);
-      file.onReady?.({ videoTracks: [{ id: 1, timescale: 600 }] } as MP4BoxInfo);
+      file.moov = {};
       return undefined;
     },
     flush() {
@@ -408,7 +410,7 @@ describe("parseWithMp4Box", () => {
 
     expect(file.appended).toEqual([0, 2 * 1024 * 1024, 4 * 1024 * 1024]);
     expect(file.flushed).toBe(1);
-    expect(result.info.videoTracks[0].id).toBe(1);
+    expect(result).toEqual({ mp4boxFile: file, info: { videoTracks: [] } });
     expect(progress[progress.length - 1]).toBe(1);
   });
 
@@ -416,7 +418,7 @@ describe("parseWithMp4Box", () => {
     const file = stubMp4BoxFile();
     file.appendBuffer = (buf: ArrayBuffer & { fileStart: number }) => {
       file.appended.push(buf.fileStart);
-      file.onReady?.({ videoTracks: [] } as unknown as MP4BoxInfo);
+      file.moov = {};
       // Past the mdat on the first append, then straight on.
       return file.appended.length === 1 ? 9 * 1024 * 1024 : undefined;
     };
@@ -425,17 +427,6 @@ describe("parseWithMp4Box", () => {
     await parseWithMp4Box(source(10 * 1024 * 1024));
 
     expect(file.appended).toEqual([0, 9 * 1024 * 1024]);
-  });
-
-  it("reports the error mp4box raised as soon as it raises one", async () => {
-    const file = stubMp4BoxFile();
-    file.appendBuffer = () => {
-      file.onError?.("bad box");
-      return undefined;
-    };
-    createFile.mockReturnValue(file);
-
-    await expect(parseWithMp4Box(source(1024))).rejects.toThrow("mp4box parse error: bad box");
   });
 
   it("says the moov was never found rather than handing back a half-parsed file", async () => {
@@ -464,7 +455,7 @@ describe("parseWithMp4Box", () => {
     const [video, audio, text] = [trak("vide"), trak("soun"), trak("text")];
     file.appendBuffer = () => {
       for (const t of [video, audio, text]) file.buildTrakSampleLists(t);
-      file.onReady?.({ videoTracks: [] } as unknown as MP4BoxInfo);
+      file.moov = {};
       return undefined;
     };
     createFile.mockReturnValue(file);
@@ -576,10 +567,10 @@ describe("chooseVideoTrack", () => {
 
   it("is none where there is no video track, or the only one is another's chapters", () => {
     expect(chooseVideoTrack(fileOf(trak(1, "soun")), info())).toBeNull();
-    const chapters = { ...trak(1, "soun"), tref: { boxes: [{ type: "chap", track_ids: [2] }] } };
+    const chapters = { ...trak(1, "soun"), tref: { references: [{ type: "chap", track_ids: [2] }] } };
     expect(chooseVideoTrack(fileOf(chapters, trak(2, "vide")), info(2))).toBeNull();
     // A reference of another kind leaves the track alone.
-    const hint = { ...trak(1, "soun"), tref: { boxes: [{ type: "hint", track_ids: [2] }, { type: "chap" }] } };
+    const hint = { ...trak(1, "soun"), tref: { references: [{ type: "hint", track_ids: [2] }, { type: "chap" }] } };
     expect(chooseVideoTrack(fileOf(hint, trak(2, "vide")), info(2))).toMatchObject({ id: 2 });
   });
 });
@@ -805,7 +796,7 @@ describe("extractSampleAnalysis", () => {
   });
 
   describe("with a sync sample table numbered from 0", () => {
-    /** 90 frames at 30 fps whose stss holds `numbers`, and the sync flags mp4box gives them, which
+    /** 90 frames at 30 fps whose stss holds `numbers`, and the sync flags a reader gives them that
      * counts the table from 1 whatever its first entry is. */
     function stssFile(numbers: number[]): ISOFile {
       const entries = frames(90, 1).map((s, i) => ({ ...s, is_sync: numbers.includes(i + 1) }));
