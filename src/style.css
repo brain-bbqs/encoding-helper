@@ -2139,6 +2139,28 @@ table.data.matrix-table th.matrix-row-head {
   gap: 12px;
 }
 
+/* Argos's banner, left of the brand marks. Unlike them it keeps its full color: it is the banner as
+   Argos supplies it, not a watermark. */
+.footer-argos-badge {
+  display: block;
+  height: 2rem;
+  width: auto;
+}
+/* Below this width the banner beside the marks would reach out of the page's side margin and over its
+   content, so it goes to the very bottom, under them. */
+@media (max-width: 1900px) {
+  .footer-brands {
+    display: grid;
+    grid-template-columns: auto auto;
+    row-gap: 0.4rem;
+  }
+  .footer-argos-link {
+    order: 1;
+    grid-column: 1 / -1;
+    justify-self: center;
+  }
+}
+
 @media (max-width: 700px) {
   /* The header has the title, the logo and two controls to fit: the switch keeps its 🎓 and its
      tooltip, and drops the word, rather than wrapping the title onto a second line. */
