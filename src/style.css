@@ -203,7 +203,7 @@ body {
   margin: 0 auto;
   /* Extra bottom padding keeps page content clear of the fixed .page-footer-bar. Only its last row
      of links (the version and Clear sweep cache, ~30px) is wide enough to reach past the 220px
-     gutter into the column; the rows above it, ~142px of links in all, stay in the gutter. */
+     gutter into the column; the rows above it, ~114px of links in all, stay in the gutter. */
   padding: 20px 20px 100px;
   line-height: 1.6;
   background: var(--bg);
@@ -2137,6 +2137,28 @@ table.data.matrix-table th.matrix-row-head {
    a little closer together. */
 .footer-brands {
   gap: 12px;
+}
+
+/* Argos's banner, left of the brand marks. Unlike them it keeps its full color: it is the banner as
+   Argos supplies it, not a watermark. */
+.footer-argos-link {
+  display: flex;
+  justify-content: center;
+}
+.footer-argos-badge {
+  display: block;
+  height: 2rem;
+  width: auto;
+}
+/* A phone is too narrow for the banner beside the marks, so it takes a row of its own above them. */
+@media (max-width: 600px) {
+  .footer-brands {
+    flex-wrap: wrap;
+    justify-content: center;
+  }
+  .footer-argos-link {
+    flex-basis: 100%;
+  }
 }
 
 @media (max-width: 700px) {
