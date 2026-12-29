@@ -2141,23 +2141,23 @@ table.data.matrix-table th.matrix-row-head {
 
 /* Argos's banner, left of the brand marks. Unlike them it keeps its full color: it is the banner as
    Argos supplies it, not a watermark. */
-.footer-argos-link {
-  display: flex;
-  justify-content: center;
-}
 .footer-argos-badge {
   display: block;
   height: 2rem;
   width: auto;
 }
-/* A phone is too narrow for the banner beside the marks, so it takes a row of its own above them. */
-@media (max-width: 600px) {
+/* Below this width the banner beside the marks would reach out of the page's side margin and over its
+   content, so it goes to the very bottom, under them. */
+@media (max-width: 1900px) {
   .footer-brands {
-    flex-wrap: wrap;
-    justify-content: center;
+    display: grid;
+    grid-template-columns: auto auto;
+    row-gap: 0.4rem;
   }
   .footer-argos-link {
-    flex-basis: 100%;
+    order: 1;
+    grid-column: 1 / -1;
+    justify-self: center;
   }
 }
 
