@@ -10,7 +10,7 @@ import {
 import { defaultFfmpegWorker, type FfmpegWorker } from "../../src/lib/ffmpegEngine";
 import { deferred, flush } from "./helpers/async";
 
-vi.mock("@ffmpeg/util", () => ({ toBlobURL: () => Promise.resolve("blob:core") }));
+vi.mock("../../src/lib/pinned", () => ({ pinnedBlobUrls: () => Promise.resolve(["blob:core", "blob:core"]) }));
 vi.mock("@ffmpeg/ffmpeg", () => ({ FFmpeg: class {} }));
 
 /** A core that does nothing but say which one it is. */

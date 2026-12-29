@@ -10,8 +10,8 @@
 // + `ffmpeg.load()` just works.
 //
 // The ffmpeg-core.js/.wasm binaries themselves are still fetched from the jsdelivr CDN at runtime
-// (via `@ffmpeg/util`'s `toBlobURL()`, the officially documented pattern) rather than bundled: they
-// are ~30 MB and only needed by the minority of visits that actually run an encode.
+// rather than bundled: they are ~30 MB and only needed by the minority of visits that actually run an
+// encode. They are code from somewhere else, so each is held to its SHA-256 (see FFMPEG_CORE below).
 //
 // Must be the ESM core build, not the UMD one: @ffmpeg/ffmpeg's own worker (dist/esm/worker.js) is
 // bundled by Vite as a module worker (`worker: { format: "es" }`), where `importScripts()` throws
@@ -21,11 +21,30 @@
 // `default` export, matching what `import()` expects.
 import { errorMessage } from "@brain-bbqs/utils";
 import { FFmpeg } from "@ffmpeg/ffmpeg";
-import { toBlobURL } from "@ffmpeg/util";
+import { pinnedBlobUrls, type PinnedFile } from "./pinned";
 
 // GitHub Pages serves no COOP/COEP headers, so only the single-threaded core can be used (no
 // SharedArrayBuffer support), the same constraint the original CDN version worked under.
 const FFMPEG_CORE_BASE = "https://cdn.jsdelivr.net/npm/@ffmpeg/core@0.12.10/dist/esm";
+
+/**
+ * The core's script and its WebAssembly. The version and the digests move together: one changed
+ * without the other fails every encode. The digests are of the files in the npm package, which the CDN
+ * serves unchanged; the `@ffmpeg/core` devDependency is that package at that version, and the tests
+ * hold it to them.
+ */
+export const FFMPEG_CORE: readonly [script: PinnedFile, wasm: PinnedFile] = [
+  {
+    url: `${FFMPEG_CORE_BASE}/ffmpeg-core.js`,
+    sha256: "67a48f11645f85439f3fde4f2119042c16b374b910206b7a7a24f342e28dcae3",
+    mimeType: "text/javascript",
+  },
+  {
+    url: `${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`,
+    sha256: "9f57947a5bd530d8f00c5b3f2cb2a3492faa7e5d823315342d6a8656d0a6b7b7",
+    mimeType: "application/wasm",
+  },
+];
 
 type FfmpegLogHandler = (message: string) => void;
 type FfmpegProgressHandler = (ratio: number) => void;
@@ -67,10 +86,7 @@ let coreUrls: Promise<{ coreURL: string; wasmURL: string }> | null = null;
 function loadCoreUrls(): Promise<{ coreURL: string; wasmURL: string }> {
   if (coreUrls) return coreUrls;
   logHandler?.("Downloading ffmpeg-core (~30 MB, first use only)…");
-  coreUrls = Promise.all([
-    toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.js`, "text/javascript"),
-    toBlobURL(`${FFMPEG_CORE_BASE}/ffmpeg-core.wasm`, "application/wasm"),
-  ])
+  coreUrls = pinnedBlobUrls(FFMPEG_CORE)
     .then(([coreURL, wasmURL]) => ({ coreURL, wasmURL }))
     // A failed download must not be remembered as the answer for every later attempt.
     .catch((err) => {

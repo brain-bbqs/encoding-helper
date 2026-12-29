@@ -20,9 +20,9 @@ vi.mock("@ffmpeg/ffmpeg", async () => {
   const { makeFakeFFmpeg } = await import("./helpers/realisticCore");
   return { FFmpeg: makeFakeFFmpeg(ctl) };
 });
-vi.mock("@ffmpeg/util", () => ({
-  toBlobURL: () => (ctl.download ?? Promise.resolve()).then(() => "blob:core"),
-  fetchFile,
+vi.mock("@ffmpeg/util", () => ({ fetchFile }));
+vi.mock("../../src/lib/pinned", () => ({
+  pinnedBlobUrls: () => (ctl.download ?? Promise.resolve()).then(() => ["blob:core", "blob:core"]),
 }));
 vi.mock("../../src/lib/mediabunny", () => {
   class FakeInput {
