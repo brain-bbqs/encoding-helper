@@ -203,7 +203,7 @@ body {
   margin: 0 auto;
   /* Extra bottom padding keeps page content clear of the fixed .page-footer-bar. Only its last row
      of links (the version and Clear sweep cache, ~30px) is wide enough to reach past the 220px
-     gutter into the column; the rows above it, ~114px of links in all, stay in the gutter. */
+     gutter into the column; the rows above it, ~142px of links in all, stay in the gutter. */
   padding: 20px 20px 100px;
   line-height: 1.6;
   background: var(--bg);

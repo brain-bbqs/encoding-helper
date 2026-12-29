@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.41
+
+#### 🏠 Internal
+
+- The footer now credits Argos, the service that checks how the app looks after each change. ([#125](https://github.com/brain-bbqs/encoding-helper/pull/125))
+
 ## 1.5.40
 
 #### 🐛 Bug Fix
