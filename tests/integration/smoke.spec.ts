@@ -476,6 +476,69 @@ test.describe("Encoding Helper shell", () => {
     expect(new Set(tops).size).toBe(6);
   });
 
+  // Whether a wheel turn scrolls is the browser's own doing, and the pane's size the stylesheet's, so
+  // neither shows in jsdom.
+  test("zooms the sample preview from its buttons, and scrolls the page past it on a plain wheel", async ({ page }) => {
+    await loadDemo(page, "&tab=encode");
+    const picker = page.locator("#panel-encode .sample-picker");
+    const pane = picker.locator(".sample-preview");
+    const canvas = pane.locator("canvas");
+    await expect(pane).toBeVisible();
+    // The 320×240 frame at its own size, which the box around it has room for, and centred in it.
+    const paneBox = (await pane.boundingBox())!;
+    const wrapBox = (await picker.locator(".sample-preview-wrap").boundingBox())!;
+    expect(paneBox.height).toBeCloseTo(240, 0);
+    expect(paneBox.width).toBeCloseTo(320, 0);
+    expect(paneBox.x + paneBox.width / 2).toBeCloseTo(wrapBox.x + wrapBox.width / 2, 0);
+
+    await picker.getByRole("button", { name: "Zoom in" }).click();
+    await expect(canvas).toHaveAttribute("style", /scale\(1\.5\)/);
+    const zoomed = (await canvas.getAttribute("style"))!;
+
+    const scrolled = (): Promise<number> => page.evaluate(() => window.scrollY);
+    await pane.scrollIntoViewIfNeeded();
+    await pane.hover();
+    const before = await scrolled();
+    await page.mouse.wheel(0, 100);
+    await expect.poll(scrolled).toBeGreaterThan(before);
+    await expect(canvas).toHaveAttribute("style", zoomed);
+
+    await pane.hover();
+    const parked = await scrolled();
+    await page.keyboard.down("Control");
+    await page.mouse.wheel(0, -100);
+    await page.keyboard.up("Control");
+    await expect(canvas).not.toHaveAttribute("style", zoomed);
+    expect(await scrolled()).toBe(parked);
+  });
+
+  test("fits a wide and a tall frame inside the sample preview's box, each in its own shape", async ({ page }) => {
+    await loadDemo(page, "&tab=encode");
+    const wrap = page.locator("#panel-encode .sample-preview-wrap");
+    const pane = wrap.locator(".sample-preview");
+    await expect(pane).toBeVisible();
+    // What the picker sets from each frame it decodes, set by hand since the fixture has the one shape.
+    const sizeFor = (frameWidth: number, frameHeight: number): Promise<{ width: number; height: number }> =>
+      pane.evaluate(
+        (el, [w, h]) => {
+          el.style.setProperty("--frame-width", String(w));
+          el.style.setProperty("--frame-height", String(h));
+          const { width, height } = el.getBoundingClientRect();
+          return { width, height };
+        },
+        [frameWidth, frameHeight],
+      );
+
+    const room = await wrap.evaluate((el) => el.clientWidth);
+    const wide = await sizeFor(8000, 800);
+    expect(wide.width).toBeCloseTo(room, 0);
+    expect(wide.height).toBeCloseTo(room / 10, 0);
+
+    const tall = await sizeFor(1080, 1920);
+    expect(tall.height).toBeCloseTo(258, 0);
+    expect(tall.width).toBeCloseTo((258 * 1080) / 1920, 0);
+  });
+
   test("zooms into a box on click and walks back out with the breadcrumb", async ({ page }) => {
     await loadDemo(page);
     const panel = page.locator("#panel-inspect");

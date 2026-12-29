@@ -43,6 +43,8 @@ test.describe("a Motion JPEG MOV opened from a link", () => {
     await expect(page.locator("#panel-encode .sample-preview-note")).toHaveText(
       "No preview to scan: this browser cannot decode Motion JPEG.",
     );
+    // And no frame to zoom.
+    await expect(page.locator("#panel-encode .zoom-buttons")).toBeHidden();
   });
 
   test("encodes its audio to AAC, and says why", async ({ page }) => {

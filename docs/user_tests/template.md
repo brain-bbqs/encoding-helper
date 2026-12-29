@@ -26,9 +26,12 @@ A basic manual pass through the app before a release or after a significant chan
 ## Reencode with FFmpeg tab
 
 - [ ] The FFmpeg Command Builder's command matches the selected settings, and its copy button copies it
+- [ ] The preview under Try It on a Sample shows the frame at the band's start
+  - [ ] −, +, Fit, Actual Size and dragging zoom and pan it, and the zoom stays put while the band is dragged
+  - [ ] scrolling over it scrolls the page, and Ctrl or Cmd + scroll zooms at the pointer
 - [ ] Run Comparison under Try It on a Sample runs to completion
   - [ ] the progress indicator updates throughout
-  - [ ] the A/B window then shows the encode against the same seconds of the original, with zoom and pan
+  - [ ] the A/B window then shows the encode against the same seconds of the original, with the same zoom and pan as the preview
 - [ ] Reencode and Save (Transcode and Save for a non-MP4 file) encodes the whole file and saves the output
 
 ## Compare Quality tab

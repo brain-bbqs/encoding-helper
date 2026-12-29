@@ -48,8 +48,18 @@ function rigWithOnChange(stage: HTMLDivElement, onChange?: (scale: number) => vo
   return { stage, canvases, zoomPan: attachSyncedZoomPan(stage, canvases, grids, onChange) };
 }
 
-function wheel(stage: HTMLDivElement, clientX: number, clientY: number, deltaY: number): void {
-  stage.dispatchEvent(new WheelEvent("wheel", { clientX, clientY, deltaY, bubbles: true, cancelable: true }));
+/** A wheel turn over the stage, with Ctrl held unless `init` says otherwise, since that is what zooms.
+ * Returns the event, for what became of it. */
+function wheel(
+  stage: HTMLDivElement,
+  clientX: number,
+  clientY: number,
+  deltaY: number,
+  init: WheelEventInit = { ctrlKey: true },
+): WheelEvent {
+  const event = new WheelEvent("wheel", { clientX, clientY, deltaY, bubbles: true, cancelable: true, ...init });
+  stage.dispatchEvent(event);
+  return event;
 }
 
 /**
@@ -129,6 +139,54 @@ describe("attachSyncedZoomPan wheel zoom", () => {
     wheel(stage, 260, 170, -1);
     expect(canvases[1].style.transform).toBe(canvases[0].style.transform);
   });
+
+  // Scrolling past a video would otherwise stop at it and zoom instead.
+  it("leaves a plain wheel turn to the page", () => {
+    const { stage, zoomPan } = rig();
+    const event = wheel(stage, 260, 170, -100, {});
+    expect(event.defaultPrevented).toBe(false);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0, ty: 0 });
+  });
+
+  it("zooms with Ctrl or Cmd held, in place of the browser's own zoom", () => {
+    for (const modifier of [{ ctrlKey: true }, { metaKey: true }]) {
+      const { stage, zoomPan } = rig();
+      const event = wheel(stage, 260, 170, -100, modifier);
+      expect(event.defaultPrevented).toBe(true);
+      expect(zoomPan.state.scale).toBeCloseTo(1.15, 6);
+    }
+  });
+
+  it("ignores a sideways turn, which asks for neither direction", () => {
+    const { stage, zoomPan } = rig();
+    const event = wheel(stage, 260, 170, 0, { ctrlKey: true, deltaX: 100 });
+    expect(event.defaultPrevented).toBe(false);
+    expect(zoomPan.state.scale).toBe(1);
+  });
+
+  // Let through there, the next notch would zoom the whole page.
+  it("keeps the browser's own zoom off at the end of the range too", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(ZOOM_MAX);
+    const event = wheel(stage, 260, 170, -100);
+    expect(event.defaultPrevented).toBe(true);
+    expect(zoomPan.state.scale).toBe(ZOOM_MAX);
+  });
+
+  // A trackpad pinch is a stream of events a few pixels each, and a mouse's notch one of a hundred or
+  // so, or of a few lines where the browser counts in those.
+  it("takes a whole step for a mouse's notch and a share of one for a pinch's event", () => {
+    const scaleAfter = (deltaY: number, init: WheelEventInit = {}): number => {
+      const { stage, zoomPan } = rig();
+      wheel(stage, 260, 170, deltaY, { ctrlKey: true, ...init });
+      return zoomPan.state.scale;
+    };
+    expect(scaleAfter(-100)).toBeCloseTo(1.15, 6);
+    expect(scaleAfter(-3, { deltaMode: WheelEvent.DOM_DELTA_LINE })).toBeCloseTo(1.15, 6);
+    expect(scaleAfter(100)).toBeCloseTo(1 / 1.15, 6);
+    expect(scaleAfter(-1.4)).toBeCloseTo(1.15 ** 0.1, 6);
+    expect(scaleAfter(1.4)).toBeCloseTo(1.15 ** -0.1, 6);
+  });
 });
 
 /** The grid overlay beside each pane's canvas. */
@@ -170,8 +228,20 @@ describe("attachSyncedZoomPan dragging", () => {
     expect(zoomPan.state.tx).toBe(30);
   });
 
-  it("drags with one finger, and ignores a two-finger gesture", () => {
+  // The menu a right-click opens can take the release, which then never reaches the page.
+  it("stops moving once a context menu opens over it", () => {
     const { stage, zoomPan } = rig();
+    stage.dispatchEvent(new MouseEvent("mousedown", { clientX: 200, clientY: 150, button: 2, bubbles: true }));
+    stage.dispatchEvent(new PointerEvent("contextmenu", { pointerType: "mouse", bubbles: true }));
+    window.dispatchEvent(new MouseEvent("mousemove", { clientX: 230, clientY: 150 }));
+    expect(zoomPan.state.tx).toBe(0);
+  });
+
+  it("drags a zoomed-in view with one finger, and ignores a two-finger gesture", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    // Measured from an offset of nothing, so what follows is what the fingers did.
+    zoomPan.state.tx = 0;
     touch(stage, "touchstart", [[200, 150]]);
     touch(window, "touchmove", [[240, 150]]);
     expect(zoomPan.state.tx).toBe(40);
@@ -188,8 +258,74 @@ describe("attachSyncedZoomPan dragging", () => {
     expect(zoomPan.state.tx).toBe(40);
   });
 
+  // The finger is scrolling the page past the view, and would carry the picture out of its pane.
+  it("leaves one finger to the page's scrolling until the view is zoomed in", () => {
+    const { stage, zoomPan } = rig();
+    touch(stage, "touchstart", [[200, 150]]);
+    touch(window, "touchmove", [[200, 40]]);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0, ty: 0 });
+    expect(stage.style.touchAction).toBe("");
+
+    zoomPan.zoomBy(2);
+    expect(stage.style.touchAction).toBe("pinch-zoom");
+    zoomPan.fit();
+    expect(stage.style.touchAction).toBe("");
+  });
+
+  // Zooming out holds the middle of the pane, so what was panned off centre stays off centre.
+  it("lets one finger bring back a picture left off centre at 100%", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    drag(stage, [200, 150], [400, 300]);
+    zoomPan.zoomBy(0.5);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 100, ty: 75 });
+    expect(stage.style.touchAction).toBe("pinch-zoom");
+
+    touch(stage, "touchstart", [[200, 150]]);
+    // Within a pixel of its place is back: a finger does not land on the exact one.
+    touch(window, "touchmove", [[100.5, 74.5]]);
+    touch(window, "touchend", []);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0.5, ty: -0.5 });
+    // The whole frame shows again, so the next swipe is the page's.
+    expect(stage.style.touchAction).toBe("");
+    touch(stage, "touchstart", [[200, 150]]);
+    touch(window, "touchmove", [[200, 40]]);
+    expect(zoomPan.state).toEqual({ scale: 1, tx: 0.5, ty: -0.5 });
+  });
+
+  it("pans a zoomed-out view with one finger only while part of the picture is outside the pane", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(0.5);
+    expect(stage.style.touchAction).toBe("");
+    // The picture is 200×150 in the middle of its 400×300 pane, so 100px and 75px clear on each side.
+    for (const past of [
+      [-120, 0],
+      [120, 0],
+      [0, -95],
+      [0, 95],
+    ]) {
+      drag(stage, [200, 150], [200 + past[0], 150 + past[1]]);
+      expect(stage.style.touchAction).toBe("pinch-zoom");
+      drag(stage, [200, 150], [200 - past[0], 150 - past[1]]);
+      expect(stage.style.touchAction).toBe("");
+    }
+  });
+
+  // Browsers raise the event for a long press as well, often with no menu to show for it.
+  it("keeps a finger's pan through a long press", () => {
+    const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    touch(stage, "touchstart", [[200, 150]]);
+    stage.dispatchEvent(new PointerEvent("contextmenu", { pointerType: "touch", bubbles: true }));
+    touch(window, "touchmove", [[240, 150]]);
+    touch(window, "touchend", []);
+    expect(zoomPan.state.tx).toBe(-160);
+  });
+
   it("ignores a two-finger start, so a pinch does not begin a pan", () => {
     const { stage, zoomPan } = rig();
+    zoomPan.zoomBy(2);
+    zoomPan.state.tx = 0;
     touch(stage, "touchstart", [
       [200, 150],
       [260, 150],

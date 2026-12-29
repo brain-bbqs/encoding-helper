@@ -5,6 +5,7 @@ import { heldBytes } from "../../src/lib/qualityMatrix";
 import type { EncodeSettings, SampleWindow } from "../../src/lib/types";
 import { flush } from "./helpers/async";
 import { gridRows, gridValue } from "./helpers/grid";
+import { layOutPanes, zoomButtons } from "./helpers/zoom";
 
 /** The id of every Input the stub has seen disposed, so the test can check the old ones are let go
  * of. */
@@ -167,21 +168,6 @@ function stubCanvasContext(): { drawImage: ReturnType<typeof vi.fn>; smoothing: 
   } as unknown as CanvasRenderingContext2D;
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(() => ctx);
   return { drawImage, smoothing };
-}
-
-/** The panes as laid out on a real page, so the zoom buttons have a pane centre to hold still. */
-function layOutPanes(width: number, height: number): void {
-  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue({
-    x: 0,
-    y: 0,
-    top: 0,
-    left: 0,
-    width,
-    height,
-    right: width,
-    bottom: height,
-    toJSON: () => ({}),
-  });
 }
 
 function playButton(host: HTMLDivElement): HTMLButtonElement {
@@ -509,6 +495,8 @@ describe("loadEncodedIntoAB", () => {
     const host = hostSection();
     await loadSampled(host, 3);
     const [prev, next] = segmentButtons(host);
+    // Arrows: triangles would read as more play buttons beside the one there is.
+    expect([prev.textContent, next.textContent]).toEqual(["←", "→"]);
     expect(prev.getAttribute("aria-label")).toBe("Jump to the previous sampled segment");
     expect(next.getAttribute("aria-label")).toBe("Jump to the next sampled segment");
     expect(currentBand(host)).toBe(0);
@@ -1016,13 +1004,28 @@ describe("the size estimate", () => {
 });
 
 describe("the zoom buttons", () => {
-  function zoomButtons(host: HTMLDivElement): HTMLButtonElement[] {
-    return Array.from(host.querySelectorAll<HTMLButtonElement>(".zoom-buttons button"));
-  }
-
   function transforms(host: HTMLDivElement): string[] {
     return Array.from(host.querySelectorAll("canvas")).map((c) => c.style.transform);
   }
+
+  // Nothing on the page itself says the wheel zooms, now that it takes a modifier.
+  it("says in the row's tooltips how else to zoom", async () => {
+    const host = hostSection();
+    await load(host);
+    const row = host.querySelector<HTMLElement>(".zoom-buttons")!;
+    expect(row.title).toContain("Ctrl or Cmd + scroll");
+    const [zoomOut, zoomIn] = zoomButtons(host);
+    expect(zoomOut.title).toBe(`Zoom out. ${row.title}`);
+    expect(zoomIn.title).toBe(`Zoom in. ${row.title}`);
+    expect([zoomOut, zoomIn].map((b) => b.getAttribute("aria-label"))).toEqual(["Zoom out", "Zoom in"]);
+  });
+
+  // The Reencode tab shows the sample preview's row as well.
+  it("names its row for what it zooms", async () => {
+    const host = hostSection();
+    await load(host);
+    expect(host.querySelector(".zoom-buttons")!.getAttribute("aria-label")).toBe("Zoom the comparison");
+  });
 
   // No wheel on a touch device or a plain mouse, so every zoom move has a button.
   it("zooms both panes together about the middle of the pane", async () => {
@@ -1072,6 +1075,23 @@ describe("the zoom buttons", () => {
 describe("playback", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+  });
+
+  it("shows the icon of what the button does next beside its word", async () => {
+    const host = hostSection();
+    await load(host);
+    const play = playButton(host);
+    const icon = (): string => play.querySelector("svg[aria-hidden] path")!.getAttribute("d")!;
+    expect(play.textContent).toBe("Play");
+    const playIcon = icon();
+    play.click();
+    expect(play.textContent).toBe("Pause");
+    const pauseIcon = icon();
+    expect(pauseIcon).not.toBe(playIcon);
+    expect(play.querySelectorAll("svg")).toHaveLength(1);
+    play.click();
+    expect(play.textContent).toBe("Play");
+    expect(icon()).toBe(playIcon);
   });
 
   it("plays from the playhead at the source's frame rate, and pauses where it is", async () => {

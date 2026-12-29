@@ -1,5 +1,6 @@
 // The decoder is stubbed (jsdom has none): what these cases pin down is the track (where the band
-// sits, what moves it, and what the run is told to encode), plus the preview's two failure notes.
+// sits, what moves it, and what the run is told to encode), plus the preview's zoom and its two failure
+// notes.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetCliDefaults } from "../fixtures/state";
@@ -7,6 +8,7 @@ import { SAMPLE_SECONDS } from "../../src/lib/sampleTimeline";
 import { sampledEncode, state } from "../../src/lib/state";
 import { samplePicker } from "../../src/ui/samplePicker";
 import { deferred, flush } from "./helpers/async";
+import { layOutPanes, zoomButtons } from "./helpers/zoom";
 
 const getCanvas = vi.hoisted(() => vi.fn());
 const ensureMediabunny = vi.hoisted(() => vi.fn());
@@ -301,6 +303,81 @@ describe("samplePicker", () => {
 
     expect(warn).not.toHaveBeenCalled();
     expect(p.note.textContent).toBe("");
+  });
+
+  describe("zooming the preview", () => {
+    /** A picker showing its first frame, with the pane it is in laid out at 320×240. */
+    async function zoomable(): Promise<{ p: Picker; pane: HTMLElement; canvas: HTMLCanvasElement }> {
+      layOutPanes(320, 240);
+      const p = picker();
+      const pane = p.el.querySelector<HTMLElement>(".sample-preview")!;
+      await vi.waitFor(() => expect(p.el.querySelector(".sample-preview-wrap")!.classList).toContain("has-frame"));
+      return { p, pane, canvas: pane.querySelector("canvas")! };
+    }
+
+    it("offers the player's zoom row under the frame", async () => {
+      const { p, canvas } = await zoomable();
+      const row = p.el.querySelector(".sample-preview-wrap + .zoom-buttons")!;
+      // Named apart from the player's own row, which the tab shows further down after a run.
+      expect(row.getAttribute("aria-label")).toBe("Zoom the sample preview");
+      const [zoomOut, zoomIn, fit, actual] = zoomButtons(p.el);
+      expect(zoomButtons(p.el).map((b) => b.textContent)).toEqual(["−", "+", "Fit", "Actual Size (100%)"]);
+
+      zoomIn.click();
+      expect(canvas.style.transform).toBe("translate(-80px, -60px) scale(1.5)");
+      zoomOut.click();
+      zoomOut.click();
+      expect(canvas.style.transform).toContain("scale(0.66");
+      fit.click();
+      // How jsdom writes translate(0px, 0px) back.
+      expect(canvas.style.transform).toBe("translate(0px) scale(1)");
+      // 64 source pixels across a 320px pane.
+      actual.click();
+      expect(canvas.style.transform).toBe("translate(128px, 96px) scale(0.2)");
+      expect(zoomOut.disabled).toBe(true);
+    });
+
+    it("sizes the pane from the frame drawn, whatever size the track says it was coded at", async () => {
+      getCanvas.mockResolvedValue({ canvas: { width: 1080, height: 1920 } });
+      const { pane } = await zoomable();
+      expect(pane.style.getPropertyValue("--frame-width")).toBe("1080");
+      expect(pane.style.getPropertyValue("--frame-height")).toBe("1920");
+    });
+
+    it("stays on the same spot while the band moves along the track", async () => {
+      const { p, canvas } = await zoomable();
+      zoomButtons(p.el)[1].click();
+      const zoomed = canvas.style.transform;
+      getCanvas.mockClear();
+      getCanvas.mockResolvedValue({ canvas: { width: 66, height: 50 } });
+
+      key(p.band, "ArrowRight", true);
+
+      // A new frame, which clears and resizes the canvas under the transform.
+      await vi.waitFor(() => expect(canvas.width).toBe(66));
+      expect(getCanvas).toHaveBeenCalledTimes(1);
+      expect(canvas.style.transform).toBe(zoomed);
+    });
+
+    it("keeps a drag on the frame off the band, and one on the track off the frame", async () => {
+      sampledEncode.sampleStart = 20;
+      const { p, pane, canvas } = await zoomable();
+      stubTrackWidth(p.track);
+      const at = (type: string, clientX: number): MouseEvent => new MouseEvent(type, { clientX, bubbles: true });
+
+      pane.dispatchEvent(at("mousedown", 100));
+      window.dispatchEvent(at("mousemove", 130));
+      window.dispatchEvent(at("mouseup", 130));
+      expect(canvas.style.transform).toBe("translate(30px) scale(1)");
+      expect(sampledEncode.sampleStart).toBe(20);
+
+      pointer(p.track, "pointerdown", 50 + 100, p.band);
+      pointer(p.track, "pointermove", 50 + 140);
+      window.dispatchEvent(at("mousemove", 50 + 140));
+      pointer(p.track, "pointerup", 50 + 140);
+      expect(sampledEncode.sampleStart).toBe(30);
+      expect(canvas.style.transform).toBe("translate(30px) scale(1)");
+    });
   });
 
   it("says there is no picture rather than failing when nothing can be decoded from", () => {
