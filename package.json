@@ -38,7 +38,7 @@
     "@argos-ci/storybook": "^7.2.2",
     "@brain-bbqs/config": "^0.2.3",
     "@brain-bbqs/test-utils": "^0.3.0",
-    "@chromatic-com/playwright": "^1.1.2",
+    "@chromatic-com/playwright": "^1.1.3",
     "@eslint/js": "10.0.1",
     "@playwright/test": "^1.66.1",
     "@storybook/addon-vitest": "^11.1.0",
@@ -47,15 +47,15 @@
     "@vitest/browser": "^5.1.2",
     "@vitest/browser-playwright": "^5.1.2",
     "@vitest/coverage-v8": "^5.1.2",
-    "chromatic": "^19.0.1",
+    "chromatic": "^19.0.3",
     "eslint": "10.17.0",
     "fake-indexeddb": "^6.2.9",
     "jsdom": "^31.3.0",
     "prettier": "^3.10.3",
     "storybook": "^11.0.7",
     "typescript": "^6.0.3",
-    "typescript-eslint": "8.76.0",
-    "vite": "^8.4.4",
+    "typescript-eslint": "8.77.0",
+    "vite": "^8.4.6",
     "vitest": "^5.1.2"
   }
 }
